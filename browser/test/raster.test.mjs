@@ -9,6 +9,8 @@ test('preview uses exactly the packed black and white pixels, with zero row padd
     assert.deepEqual(previewPixels(bytes), pixels);
 });
 
-test('a composition beyond the receiver cap is rejected', () => {
-    assert.throws(() => packRaster(new Uint8ClampedArray(0), 384, MAX_RASTER), RangeError);
+test('384-pixel paper fits 1365 rows in one job', () => {
+    assert.equal(MAX_RASTER, 65_535);
+    assert.equal(packRaster(new Uint8ClampedArray(384 * 1365 * 4), 384, 1365).length, 65_524);
+    assert.throws(() => packRaster(new Uint8ClampedArray(384 * 1366 * 4), 384, 1366), RangeError);
 });

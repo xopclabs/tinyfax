@@ -1,5 +1,6 @@
 #include "secure_job.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_random.h"
@@ -72,8 +73,8 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
 
     const char *error = "signature";
     uint8_t digest[32], secret[32], prk[32], aes_key[32];
-    // The receiver serializes verification calls.
-    static uint8_t raster[TF_JOB_RASTER_MAX];
+    uint8_t *raster = malloc(raster_len);
+    if (!raster) return "memory";
     uint8_t expand[sizeof(aes_info)];
     memcpy(expand, aes_info, sizeof(aes_info) - 1);
     expand[sizeof(expand) - 1] = 1;
@@ -130,7 +131,8 @@ cleanup:
     mbedtls_platform_zeroize(secret, sizeof(secret));
     mbedtls_platform_zeroize(prk, sizeof(prk));
     mbedtls_platform_zeroize(aes_key, sizeof(aes_key));
-    mbedtls_platform_zeroize(raster, sizeof(raster));
+    mbedtls_platform_zeroize(raster, raster_len);
+    free(raster);
     mbedtls_gcm_free(&gcm);
     mbedtls_mpi_free(&s);
     mbedtls_mpi_free(&r);

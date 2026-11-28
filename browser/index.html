@@ -4,31 +4,35 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tinyfax</title>
 <link rel="stylesheet" href="./workspace.css">
-<header><a href="#" class="logo">tinyfax</a><a href="#settings" class="icon" aria-label="Settings" title="Settings">⚙</a></header>
+<header><a href="#compose" class="logo">tinyfax</a><div class="header-right">
+<div class="my-printer" id="my-printer" role="img"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 15h12v6H6zM18 12h.01"/></svg></div>
+<a href="#settings" class="icon" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.8"/><path d="M20.2 12c0-.6-.1-1.2-.2-1.7l1.5-1.4-1.7-3-2 .6a8.8 8.8 0 0 0-2.9-1.7L14.5 2h-3L11 4.8c-1 .3-2 .9-2.9 1.7L6 5.9l-1.6 3L6 10.3a8 8 0 0 0 0 3.4l-1.6 1.4 1.7 3 2-.6 2.9 1.7.5 2.8h3l.4-2.8 2.9-1.7 2 .6 1.7-3-1.5-1.4c.1-.5.2-1.1.2-1.7Z"/></svg></a></div></header>
 <main id="workspace">
-<aside id="people"><h1>People</h1><div id="recipient"></div><button id="open-paper" hidden>Open paper</button><output id="people-status"></output></aside>
-<section id="paper" aria-label="Paper editor"><button id="back" type="button">‹ People</button>
-<div class="paper-head"><div><div class="recipient-caption">Recipients</div><div id="targets"></div></div><div class="history"><button id="undo" class="icon" aria-label="Undo" title="Undo" disabled>↶</button><button id="redo" class="icon" aria-label="Redo" title="Redo" disabled>↷</button></div></div>
-<div class="toolbar"><button id="add-text">Add Text</button> <button id="add-image">Add Image</button><input id="image" type="file" accept="image/*" hidden></div>
-<div class="editor-body"><div class="preview"><div id="strip"><canvas id="preview" aria-label="Monochrome print preview"></canvas><div id="elements"></div></div></div>
+<aside id="people"><div id="multi-top" hidden><strong>Select recipients</strong><button id="cancel-multi">Cancel</button></div><div class="people-top"><h1>People</h1></div><div id="recipient"></div><output id="people-status" aria-live="polite"></output><div id="people-bottom" hidden><button id="open-paper">Compose</button></div></aside>
+<section id="paper" aria-label="Paper editor"><button id="back" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg> People</button>
+<div class="chip-row"><span class="mobile-to">To:</span><div id="targets"></div></div>
+<div class="toolbar"><div class="insert-actions"><button id="add-text" aria-label="Add text"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6V4h16v2M12 4v16m-4 0h8"/></svg>Text</button><button id="add-image" aria-label="Add image"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1"/><path d="m21 15-5-5L5 21"/></svg>Image</button><input id="image" type="file" accept="image/*" hidden></div>
+<div class="send-actions"><button id="undo" class="icon" aria-label="Undo" title="Undo" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-1"/></svg></button><button id="redo" class="icon" aria-label="Redo" title="Redo" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h1"/></svg></button><button id="send-compose" disabled>Send</button></div></div>
+<div class="paper-status"><output id="editor-status" aria-live="polite"></output><output id="compose-status" aria-live="polite"></output></div>
+<div class="editor-body"><div class="preview" aria-label="Vertically scrollable print canvas"><div id="strip"><canvas id="preview" aria-label="Monochrome print preview"></canvas><span id="empty-paper">Add text or an image</span><div id="elements"></div></div></div>
 <aside id="properties" aria-label="Element properties" hidden>
 <div class="inspector-head"><strong id="element-kind">Properties</strong><button id="close-properties" class="icon" aria-label="Close properties">×</button></div>
 <div class="inspector-fields">
 <div id="text-properties">
-<label>Text <textarea id="element-text" maxlength="1024" rows="3"></textarea></label>
-<label>Font <select id="font"><option>sans-serif</option><option>serif</option><option>monospace</option></select></label>
-<label>Size <input id="font-size" type="number" min="8" max="96"></label>
-<label>Color <input id="font-color" type="color"></label>
-<label>Alignment <select id="alignment"><option>left</option><option>center</option><option>right</option></select></label>
+<label>Content <textarea id="element-text" maxlength="1024" rows="3"></textarea></label>
+<div class="inspector-row"><label>Font <select id="font"><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option><option value="Trebuchet MS">Rounded</option></select></label>
+<div class="inspector-field">Size<div class="size-controls"><output id="font-size" aria-label="Font size"></output><button id="size-minus" aria-label="Decrease size" title="Decrease size">↓</button><button id="size-plus" aria-label="Increase size" title="Increase size">↑</button></div></div></div>
+<div class="inspector-field">Style<div class="align-group" role="group" aria-label="Text style"><button data-style="bold" aria-label="Bold"><b>B</b></button><button data-style="italic" aria-label="Italic"><i>I</i></button><button data-style="underline" aria-label="Underline"><u>U</u></button></div></div>
+<div class="inspector-row">
+<div class="inspector-field">Alignment<div class="align-group" role="group" aria-label="Alignment"><button data-align="left" aria-label="Align left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h9M4 14h16M4 18h9"/></svg></button><button data-align="center" aria-label="Align center"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M8 10h8M4 14h16M8 18h8"/></svg></button><button data-align="right" aria-label="Align right"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M11 10h9M4 14h16M11 18h9"/></svg></button></div></div></div>
+<div class="inspector-field">Vertical alignment<div class="align-group" role="group" aria-label="Vertical alignment"><button data-valign="top" aria-label="Align top">Top</button><button data-valign="middle" aria-label="Align middle">Middle</button><button data-valign="bottom" aria-label="Align bottom">Bottom</button></div></div>
 </div>
-<label>Horizontal position <input id="element-x" type="number" min="0"></label>
-<label>Vertical position <input id="element-y" type="number" min="0"></label>
-<label>Width <input id="element-width" type="number" min="16"></label>
-<label id="height-field">Height <input id="element-height" type="number" min="16"></label>
-</div><div class="inspector-actions"><button id="remove-element">Remove</button></div></aside></div>
-<footer><output id="editor-status" aria-live="polite"></output><button id="export-png" disabled>Save PNG</button><button id="send-compose" disabled>Send</button><output id="compose-status" aria-live="polite"></output></footer>
+<div id="image-properties" hidden><div class="inspector-field">Image<button id="replace-image">Replace image</button></div><div class="inspector-field">Size on paper<output id="image-size"></output></div></div>
+</div><div class="inspector-actions"><button id="duplicate-element">Duplicate</button><button id="remove-element">Delete</button></div></aside></div>
 </section></main>
-<section id="settings" hidden><div class="settings-inner"><a href="#">← Back to workspace</a><h1>Settings</h1><div class="settings-card"><h2>Sender setup</h2>
+<section id="settings" hidden><div class="settings-inner"><a href="#compose">← Back to Tinyfax</a><h1>Settings</h1><p class="settings-description">Printer and browser settings.</p>
+<div class="settings-card"><h2>Print preferences</h2><p>Paper previews the monochrome raster.</p><div class="settings-value"><span>Paper width</span><strong>384 px</strong></div></div>
+<div class="settings-card"><h2>Sender setup</h2>
 <label>Sender token <input id="token" type="password" autocomplete="off" spellcheck="false"></label>
 <button id="save-sender">Save sender credential</button>
 <button id="signer">Show browser public key</button>

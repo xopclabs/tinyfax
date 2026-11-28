@@ -1,0 +1,302 @@
+const assert = require('node:assert/strict');
+const { writeFile } = require('node:fs/promises');
+const { join } = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { WebSocketServer } = require('ws');
+const mqtt = require('mqtt-packet');
+const base = 'tinyfax-test/secure-v1';
+const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+async function broker() {
+    const retained = new Map();
+    const receivers = new Map();
+    for (const [byte, name] of [['02', 'Ada'], ['04', 'Lin']]) {
+        const id = byte.repeat(16);
+        const key = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+        const raw = Buffer.from(await crypto.subtle.exportKey('raw', key.publicKey));
+        retained.set(`${base}/encryption/${id}`, { id: '07'.repeat(16), key: raw.toString('hex') });
+        receivers.set(id, { name, key: key.privateKey });
+    }
+    retained.set(`${base}/members`, { members: [...receivers].map(([id, { name }]) => ({ id, name })) });
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise(resolve => server.once('listening', resolve));
+    const published = [];
+    const options = { protocolVersion: 5 };
+    server.on('connection', socket => {
+        const send = packet => socket.send(mqtt.generate(packet, options));
+        const parser = mqtt.parser(options);
+        parser.on('packet', packet => {
+            if (packet.cmd === 'connect') send({ cmd: 'connack', reasonCode: 0 });
+            if (packet.cmd === 'subscribe') {
+                send({ cmd: 'suback', messageId: packet.messageId, granted: packet.subscriptions.map(() => 1) });
+                for (const { topic } of packet.subscriptions) {
+                    if (retained.has(topic)) send({ cmd: 'publish', topic, retain: true, payload: JSON.stringify(retained.get(topic)) });
+                }
+            }
+            if (packet.cmd === 'publish') {
+                published.push(packet);
+                send({ cmd: 'puback', messageId: packet.messageId, reasonCode: packet.topic.includes('/0404') ? 135 : 0 });
+            }
+        });
+        socket.on('message', data => parser.parse(data));
+    });
+    return { server, receivers, published };
+}
+
+async function decrypt(job, privateKey) {
+    const peer = await crypto.subtle.importKey('raw', job.subarray(92, 157), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const secret = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer }, privateKey, 256);
+    const base = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
+    const iv = job.subarray(157, 169);
+    const key = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: iv, info: Buffer.from('tinyfax/bench-job/v1/aes-gcm') }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    return Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: job.subarray(0, 171) }, key, job.subarray(171, -64)));
+}
+
+async function run() {
+    const [tab] = await fetch('http://localhost:9222/json').then(r => r.json());
+    const ws = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise(resolve => ws.addEventListener('open', resolve, { once: true }));
+    let id = 0;
+    const pending = new Map();
+    ws.addEventListener('message', ({ data }) => {
+        const message = JSON.parse(data);
+        pending.get(message.id)?.(message);
+    });
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+        const next = ++id;
+        pending.set(next, message => {
+            pending.delete(next);
+            if (message.error) reject(new Error(message.error.message));
+            else resolve(message.result);
+        });
+        ws.send(JSON.stringify({ id: next, method, params }));
+    });
+    const evaluate = async expression => {
+        const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true });
+        if (exceptionDetails) throw new Error(result.description);
+        return result.value;
+    };
+    const { server, receivers, published } = await broker();
+    const waitFor = async expression => {
+        for (let i = 0; i < 100; i++) {
+            if (await evaluate(expression)) return;
+            await sleep(50);
+        }
+        assert.fail(`Timed out waiting for ${expression}\n${await evaluate('document.body.innerText')}`);
+    };
+    const screenshots = process.env.TINYFAX_SCREENSHOTS;
+    const capture = async name => {
+        if (!screenshots) return;
+        const { data } = await send('Page.captureScreenshot');
+        await writeFile(join(screenshots, `${name}.png`), Buffer.from(data, 'base64'));
+    };
+    try {
+        await send('Page.enable');
+        await send('Page.setBypassCSP', { enabled: true });
+        await send('Page.navigate', { url: 'about:blank' });
+        await waitFor(`location.href === 'about:blank'`);
+        const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+            window.tinyfaxTestBroker = true;
+            window.WebSocket = class extends WebSocket {
+                constructor(url, protocols) {
+                    if (new URL(url).hostname !== 'mqtt.flespi.io') throw new Error('Unexpected WebSocket URL');
+                    super('ws://127.0.0.1:${server.address().port}', protocols);
+                }
+            };
+        ` });
+        await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+        await send('Page.navigate', { url: 'http://localhost:8080/' });
+        for (let i = 0; i < 100; i++) {
+            if (await evaluate(`location.port === '8080' && document.readyState === 'complete'`)) break;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.equal(await evaluate('window.tinyfaxTestBroker'), true);
+        assert.equal(await evaluate('document.querySelector("header").innerText'), 'tinyfax');
+        assert.equal(await evaluate(`document.querySelector('header [role=img]').checkVisibility()`), true);
+        assert.equal(await evaluate('document.body.innerText.includes("Sender token")'), false);
+        await evaluate('document.querySelector("[aria-label=Settings]").click()');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const settings = await evaluate('document.body.innerText');
+        assert.doesNotMatch(settings, /Printer readiness|Printer status/);
+        assert.match(settings, /Sender token/);
+        await capture('settings');
+        await evaluate(`document.querySelector('input[autocomplete=off]').value = 'test-token'; document.querySelector('#save-sender').click()`);
+        await waitFor(`document.querySelector('#recipient').textContent.includes('Lin')`);
+        await evaluate(`document.querySelector('#settings a').click()`);
+        await waitFor(`document.querySelector('main').checkVisibility()`);
+        assert.match(await evaluate(`document.querySelector('#recipient').innerText`), /Ada\s+↗ – sent\s+↙ – received/);
+        assert.doesNotMatch(await evaluate(`document.querySelector('#people').innerText`), /2 members|Printer status/);
+        assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#recipient [aria-label^="Printer"]'), icon => getComputedStyle(icon).color)`), ['rgb(20, 124, 82)', 'rgb(255, 255, 255)']);
+        const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        const targets = () => evaluate(`Array.from(document.querySelectorAll('#targets > span'), chip => chip.firstChild.textContent)`);
+        await click('#recipient button:first-child');
+        await click('#recipient button:last-child');
+        assert.equal(await evaluate(`getComputedStyle(document.querySelector('#recipient button[aria-pressed=true]')).backgroundColor`), 'rgb(233, 246, 239)');
+        assert.doesNotMatch(await evaluate(`document.querySelector('#recipient').innerText`), /✓/);
+        assert.equal(await evaluate(`document.querySelector('#targets').checkVisibility() && document.querySelector('#targets').getBoundingClientRect().width > 0`), false);
+        await click('#recipient button:first-child');
+        assert.deepEqual(await targets(), ['Lin']);
+        await send('Emulation.setDeviceMetricsOverride', { width: 430, height: 820, deviceScaleFactor: 1, mobile: true });
+        await send('Emulation.setTouchEmulationEnabled', { enabled: true });
+        await capture('narrow-people');
+        const touch = async (selector, duration = 0) => {
+            const [x, y] = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+            await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+            if (duration) await sleep(duration);
+            await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        };
+        await touch('#recipient button:first-child');
+        await waitFor(`document.querySelector('#paper').checkVisibility()`);
+        assert.deepEqual(await targets(), ['Ada']);
+        await click('#back');
+        await touch('#recipient button:first-child', 650);
+        await waitFor(`document.body.innerText.includes('Compose for 1')`);
+        await click('#cancel-multi');
+        assert.equal(await evaluate(`document.querySelector('#open-paper').checkVisibility()`), false);
+        await touch('#recipient button:first-child', 650);
+        await touch('#recipient button:last-child');
+        await waitFor(`document.body.innerText.includes('Compose for 2')`);
+        await click('#open-paper');
+        assert.deepEqual(await targets(), ['Ada', 'Lin']);
+        await click('#add-text');
+        assert.equal(await evaluate(`document.querySelector('#properties').checkVisibility()`), true);
+        const toolbar = () => evaluate(`Array.from(document.querySelectorAll('.toolbar button'), button => button.id)`);
+        const actions = ['add-text', 'add-image', 'undo', 'redo', 'send-compose'];
+        assert.deepEqual(await toolbar(), actions);
+        assert.equal(await evaluate(`Math.abs(document.querySelector('#add-text').getBoundingClientRect().top - document.querySelector('#send-compose').getBoundingClientRect().top) < 3`), true);
+        assert.equal(await evaluate(`document.querySelector('#paper footer') === null`), true);
+        assert.equal(await evaluate(`Math.abs(document.querySelector('#properties').getBoundingClientRect().bottom - document.querySelector('#paper').getBoundingClientRect().bottom) < 2`), true);
+        await click('[aria-label="Increase size"]');
+        const size = () => evaluate(`document.querySelector('[aria-label="Font size"]').textContent`);
+        assert.equal(await size(), '14 pt');
+        await click('[aria-label="Decrease size"]');
+        assert.equal(await size(), '12 pt');
+        assert.equal(await evaluate(`Boolean(document.querySelector('input[type=color]'))`), false);
+        const ink = () => evaluate(`(() => {
+            const canvas = document.querySelector('#preview');
+            const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            const ink = [];
+            for (let i = 0; i < data.length; i += 4) if (data[i] === 0) ink.push(i / 4);
+            return ink;
+        })()`);
+        for (const label of ['Bold', 'Italic', 'Underline']) {
+            const before = await ink();
+            await click('[aria-label="' + label + '"]');
+            assert.notDeepEqual(await ink(), before);
+        }
+        await capture('narrow-paper');
+        await click('#duplicate-element');
+        assert.equal(await evaluate(`document.querySelectorAll('[aria-label="Select text: Text"]').length`), 2);
+        await click('#undo');
+        assert.equal(await evaluate(`document.querySelectorAll('[aria-label="Select text: Text"]').length`), 1);
+        await click('#redo');
+        assert.equal(await evaluate(`document.querySelectorAll('[aria-label="Select text: Text"]').length`), 2);
+        await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+        await waitFor(`innerWidth === 1280`);
+        const paperWidth = () => evaluate(`document.querySelector('#strip').getBoundingClientRect().width`);
+        const selectedWidth = await paperWidth();
+        await capture('desktop');
+        await click('#close-properties');
+        assert.equal(await paperWidth(), selectedWidth);
+        assert.equal(selectedWidth, 576);
+        assert.deepEqual(await toolbar(), actions);
+        assert.equal(await evaluate(`document.querySelector('#preview').width`), 384);
+        const drag = async (selector, dx, dy) => {
+            const [x, y] = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+            await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+            await send('Input.dispatchMouseEvent', { type: 'mouseMoved', buttons: 1, x: x + dx, y: y + dy });
+            await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x: x + dx, y: y + dy, clickCount: 1 });
+        };
+        const text = '[aria-label="Select text: Text"]';
+        const bounds = () => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(text)}).getBoundingClientRect(); return { y: r.y, width: r.width }; })()`);
+        const initial = await bounds();
+        await drag(text, 0, 9);
+        assert.equal((await bounds()).y, initial.y + 9);
+        await drag('.resize-handle', -30, 0);
+        assert.equal((await bounds()).width, initial.width - 30);
+        await click('#undo');
+        assert.equal((await bounds()).width, initial.width);
+        await click('#undo');
+        assert.deepEqual(await bounds(), initial);
+        await click(text);
+        await drag('.resize-handle', -5, 12);
+        const alignedInk = await ink();
+        await click('[aria-label="Align bottom"]');
+        const bottomInk = await ink();
+        assert(bottomInk[0] > alignedInk[0]);
+        await click('#undo');
+        assert.deepEqual(await ink(), alignedInk);
+        await click('#redo');
+        assert.deepEqual(await ink(), bottomInk);
+        await click('[aria-label="Align middle"]');
+        const middleInk = await ink();
+        assert(middleInk[0] > alignedInk[0] && middleInk[0] < bottomInk[0]);
+        await evaluate(`{
+            const image = document.createElement('canvas'); image.width = 1; image.height = 4;
+            image.toBlob(blob => {
+                const transfer = new DataTransfer();
+                transfer.items.add(new File([blob], 'tall.png', { type: 'image/png' }));
+                const input = document.querySelector('input[type=file]');
+                input.files = transfer.files;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+        }`);
+        await waitFor(`document.querySelector('[aria-label="Select image"]')`);
+        assert.match(await evaluate(`document.querySelector('#image-size').textContent`), /384 × 1536 px/);
+        assert.equal(await evaluate(`(() => { const view = document.querySelector('.preview'); view.scrollTop = 50; return view.scrollTop === 50; })()`), true);
+        assert.equal(await evaluate(`document.querySelector('#send-compose').disabled`), true);
+        assert.match(await evaluate(`document.querySelector('#editor-status').innerText`), /A single message can hold up to 1365 rows/);
+        await click('#remove-element');
+        assert.equal(await evaluate(`Boolean(document.querySelector('[aria-label="Select image"]'))`), false);
+        assert.doesNotMatch(await evaluate('document.body.innerText'), /Save PNG/);
+        const preview = () => evaluate(`(() => {
+            const canvas = document.querySelector('canvas[aria-label="Monochrome print preview"]');
+            const { width, height } = canvas;
+            const rgba = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+            return { width, height, pixels: Array.from(rgba.filter((_, i) => i % 4 === 0)) };
+        })()`);
+        const before = await preview();
+        assert.deepEqual([...new Set(before.pixels)].sort((a, b) => a - b), [0, 255]);
+        await click('#send-compose');
+        await waitFor(`document.querySelector('#compose-status').textContent.includes('Could not confirm: Lin')`);
+        assert.match(await evaluate(`document.querySelector('#compose-status').textContent`), /Broker acknowledged: Ada/);
+        assert.deepEqual(await preview(), before);
+        assert.equal(published.length, 2);
+        const received = new Set();
+        for (const { topic, payload } of published) {
+            const recipient = topic.split('/').at(-3);
+            assert(receivers.has(recipient));
+            received.add(recipient);
+            const raster = await decrypt(payload, receivers.get(recipient).key);
+            assert.equal(raster.readUInt16BE(0), before.width);
+            assert.equal(raster.readUInt16BE(2), before.height);
+            const pixels = Array.from(raster.subarray(4)).flatMap(byte => Array.from({ length: 8 }, (_, bit) => byte & (128 >> bit) ? 0 : 255));
+            assert.deepEqual(pixels, before.pixels);
+        }
+        assert.equal(received.size, 2);
+        await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+        if (screenshots) {
+            const reference = pathToFileURL(join(__dirname, '../../.scratch/tinyfax_prototype.html')).href;
+            await send('Page.navigate', { url: reference });
+            await waitFor(`location.href === ${JSON.stringify(reference)} && document.querySelector('.people-row')`);
+            await capture('prototype-desktop');
+            await click('#settings-nav');
+            await waitFor(`location.hash === '#settings'`);
+            await capture('prototype-settings');
+            await click('#settings-back');
+            await send('Emulation.setDeviceMetricsOverride', { width: 430, height: 820, deviceScaleFactor: 1, mobile: true });
+            await waitFor(`innerWidth === 430 && location.hash === '#compose'`);
+            await capture('prototype-narrow-people');
+            await touch('.people-row');
+            await click('#add-text');
+            await sleep(100);
+            await capture('prototype-narrow-paper');
+        }
+    } finally {
+        for (const socket of server.clients) socket.terminate();
+        server.close();
+        ws.close();
+    }
+}
+
+run().catch(error => { console.error(error); process.exitCode = 1; });

@@ -18,6 +18,7 @@
 #include "nvs_flash.h"
 #include "secure_receiver.h"
 #include "secure_directory.h"
+#include "secure_job.h"
 
 static const char *tag = "tinyfax";
 static const char *inbox = "tinyfax-test/inbox/bob/from/alice";
@@ -204,7 +205,9 @@ void app_main(void)
         .session.disable_clean_session = true,
         .session.keepalive = 10,
         .task.stack_size = 8192,
-        .buffer.size = 8192,
+        // ESP-MQTT advertises its receive buffer as the MQTT 5 packet limit.
+        .buffer.size = TF_JOB_MAX + 256,
+        .buffer.out_size = 8192,
         .network.timeout_ms = 5000,
         .network.reconnect_timeout_ms = 3000,
     };

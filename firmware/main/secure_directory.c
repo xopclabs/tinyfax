@@ -2,6 +2,7 @@
 #include "secure_job.h"
 #include "secure_receiver.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
@@ -20,12 +21,15 @@
 static const char *tag = "secure_directory";
 static const char *members = TF_DIRECTORY "/members";
 static const char *signing = TF_DIRECTORY "/signing/" TF_ALICE;
+static const char *job_topic = TF_DIRECTORY "/inbox/" TF_BOB "/from/" TF_ALICE;
 static SemaphoreHandle_t lock;
 static uint16_t lookup_id;
 static bool have_members, have_keys, member_allowed;
 static struct { uint8_t id[16], public_key[65]; } keys[KEY_MAX];
 static size_t key_count, pending_len;
-static uint8_t pending[TF_JOB_MAX];
+static uint8_t *pending;
+static size_t receiving_len, received;
+static int receiving_id;
 static int64_t deadline;
 
 static bool read_hex(const cJSON *value, uint8_t *dst, size_t count)
@@ -42,26 +46,37 @@ static bool read_hex(const cJSON *value, uint8_t *dst, size_t count)
     return true;
 }
 
-static void handle_pending(void)
+static void clear_pending(void)
 {
-    if (!pending_len) return;
-    if (esp_timer_get_time() >= deadline) {
-        pending_len = 0;
-        ESP_LOGW(tag, "Job rejected: directory timeout");
-        return;
-    }
-    if (!have_members || !have_keys) return;
-    if (member_allowed && pending_len >= 52) {
+    free(pending);
+    pending = NULL;
+    pending_len = receiving_len = received = 0;
+}
+
+static void authorize(const uint8_t *data, size_t length)
+{
+    if (member_allowed && length >= 52) {
         for (size_t i = 0; i < key_count; i++) {
-            if (!memcmp(pending + 36, keys[i].id, 16)) {
-                tf_receiver_authorized_job(pending, pending_len, keys[i].id, keys[i].public_key);
-                pending_len = 0;
+            if (!memcmp(data + 36, keys[i].id, 16)) {
+                tf_receiver_authorized_job(data, length, keys[i].id, keys[i].public_key);
                 return;
             }
         }
     }
-    pending_len = 0;
     ESP_LOGW(tag, "Job rejected: directory authorization");
+}
+
+static void handle_pending(void)
+{
+    if (!pending_len) return;
+    if (esp_timer_get_time() >= deadline) {
+        clear_pending();
+        ESP_LOGW(tag, "Job rejected: directory timeout");
+        return;
+    }
+    if (!have_members || !have_keys) return;
+    authorize(pending, pending_len);
+    clear_pending();
 }
 
 static bool matches(esp_mqtt_event_handle_t e, const char *topic)
@@ -118,13 +133,12 @@ void tf_directory_connection(esp_mqtt_client_handle_t client)
 {
     if (!tf_receiver_directory_mode()) return;
     xSemaphoreTake(lock, portMAX_DELAY);
-    pending_len = 0;
+    clear_pending();
     have_members = have_keys = false;
     lookup_id = client ? tf_receiver_next_lookup() : 0;
     uint16_t identifier = lookup_id;
     xSemaphoreGive(lock);
     if (!identifier) return;
-    const char *job_topic = TF_DIRECTORY "/inbox/" TF_BOB "/from/" TF_ALICE;
     if (esp_mqtt_client_subscribe_single(client, job_topic, 1) < 0) {
         ESP_LOGE(tag, "Secure inbox subscription could not be sent");
     }
@@ -141,20 +155,43 @@ bool tf_directory_receive(esp_mqtt_event_handle_t e)
     if (!tf_receiver_directory_mode()) return false;
     bool member_record = matches(e, members);
     bool key_record = matches(e, signing);
-    bool job = e->current_data_offset == 0 && e->data_len >= 3 && !memcmp(e->data, "TFJ", 3);
-    if (!member_record && !key_record && !job) return false;
+    bool first = e->current_data_offset == 0;
     xSemaphoreTake(lock, portMAX_DELAY);
+    if (first && receiving_len) clear_pending();
+    bool job = first ? matches(e, job_topic) : receiving_len && e->msg_id == receiving_id;
+    if (!member_record && !key_record && !job) {
+        xSemaphoreGive(lock);
+        return false;
+    }
     if (member_record || key_record) {
         if (lookup_id && e->property && e->property->subscribe_id == lookup_id) update_record(e, member_record);
-    } else if (e->retain || e->data_len != e->total_data_len || e->data_len > TF_JOB_MAX) {
-        ESP_LOGW(tag, "Job rejected: envelope");
     } else if (pending_len) {
         ESP_LOGW(tag, "Job rejected: directory busy");
+    } else if (first && !e->retain && e->data_len == e->total_data_len &&
+               e->data_len >= 255 && e->data_len <= TF_JOB_MAX && have_members && have_keys) {
+        authorize((const uint8_t *)e->data, e->data_len);
     } else {
-        pending_len = e->data_len;
-        memcpy(pending, e->data, pending_len);
-        deadline = esp_timer_get_time() + 5000000;
-        if (!have_members || !have_keys) ESP_LOGI(tag, "Job waiting for directory records");
+        if (first && !e->retain && e->total_data_len >= 255 && e->total_data_len <= TF_JOB_MAX) {
+            pending = malloc(e->total_data_len);
+            if (pending) {
+                receiving_len = e->total_data_len;
+                receiving_id = e->msg_id;
+            }
+        }
+        if (!receiving_len || e->total_data_len != receiving_len || e->current_data_offset != received ||
+            e->data_len <= 0 || e->data_len > receiving_len - received) {
+            clear_pending();
+            ESP_LOGW(tag, "Job rejected: invalid or unavailable receive buffer");
+        } else {
+            memcpy(pending + received, e->data, e->data_len);
+            received += e->data_len;
+            if (received == receiving_len) {
+                pending_len = received;
+                receiving_len = received = 0;
+                deadline = esp_timer_get_time() + 5000000;
+                if (!have_members || !have_keys) ESP_LOGI(tag, "Job waiting for directory records");
+            }
+        }
     }
     handle_pending();
     xSemaphoreGive(lock);

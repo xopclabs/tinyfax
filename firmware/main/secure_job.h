@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TF_JOB_RASTER_MAX 4096
+#define TF_JOB_RASTER_MAX UINT16_MAX
 #define TF_JOB_MAX (171 + TF_JOB_RASTER_MAX + 16 + 64)
 
 struct tf_job {

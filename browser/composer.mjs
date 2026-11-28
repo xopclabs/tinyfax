@@ -9,6 +9,13 @@ const signer = '03' + '00'.repeat(15);
 const fromHex = value => Uint8Array.from(value.match(/../g), pair => parseInt(pair, 16));
 const validId = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 const recipients = new Map();
+// These mock values describe unavailable printer data and never affect sending.
+const mockPrinterDisplay = { ownReady: true, sent: '–', received: '–' };
+function showMockReadiness(icon, ready) {
+    icon.classList.toggle('printer-ready', ready);
+    icon.setAttribute('aria-label', ready ? 'Printer ready (mock)' : 'Printer not ready (mock)');
+}
+showMockReadiness(get('my-printer'), mockPrinterDisplay.ownReady);
 let credential, raster, sending = false;
 
 const selection = new Set();
@@ -18,15 +25,17 @@ function canSend() {
     get('send-compose').disabled = sending || !raster || !selection.size;
     const chips = [...selection].map(id => {
         const chip = document.createElement('span');
-        chip.textContent = recipients.get(id).name;
+        const { name } = recipients.get(id);
+        chip.textContent = name;
         return chip;
     });
     get('targets').replaceChildren(...chips);
     if (!chips.length) get('targets').textContent = 'Choose recipients';
-    get('send-compose').textContent = chips.length > 1 ? `Send to ${chips.length} printers` : 'Send';
-    get('open-paper').hidden = !narrow.matches || !multi;
+    const selecting = narrow.matches && multi;
+    get('people').classList.toggle('multi-mode', selecting);
+    get('multi-top').hidden = get('people-bottom').hidden = !selecting;
     get('open-paper').disabled = !selection.size;
-    get('open-paper').textContent = `Open Paper for ${selection.size}`;
+    get('open-paper').textContent = `Compose for ${selection.size}`;
     for (const button of get('recipient').children) button.setAttribute('aria-pressed', selection.has(button.dataset.id));
 }
 function toggle(id) {
@@ -42,17 +51,37 @@ function personButton(id, name) {
     avatar.className = 'avatar';
     avatar.setAttribute('aria-hidden', 'true');
     avatar.textContent = [...name][0]?.toUpperCase() ?? '?';
+    const details = document.createElement('span');
+    details.className = 'person-details';
+    const heading = document.createElement('span');
+    heading.className = 'person-heading';
     const label = document.createElement('span');
+    label.className = 'person-name';
     label.textContent = name;
-    button.append(avatar, label);
+    const dot = document.createElement('span');
+    dot.className = 'status-dot';
+    dot.setAttribute('role', 'img');
+    showMockReadiness(dot, get('recipient').childElementCount % 2 === 0);
+    heading.append(label, dot);
+    const counts = document.createElement('span');
+    counts.className = 'print-counts';
+    for (const [field, arrow] of [['sent', '↗'], ['received', '↙']]) {
+        const count = document.createElement('span');
+        count.textContent = `${arrow} ${mockPrinterDisplay[field]} ${field}`;
+        count.setAttribute('role', 'img');
+        count.setAttribute('aria-label', `Prints ${field}: unknown`);
+        counts.append(count);
+    }
+    details.append(heading, counts);
+    button.append(avatar, details);
     button.dataset.id = id;
     let timer, held = false, start;
     const cancel = () => clearTimeout(timer);
     button.addEventListener('pointerdown', event => {
         held = false;
-        if (!narrow.matches || !event.isPrimary || event.button !== 0) return;
+        if (!narrow.matches || multi || !event.isPrimary || event.button !== 0) return;
         start = [event.clientX, event.clientY];
-        timer = setTimeout(() => { held = multi = true; selection.add(id); canSend(); }, 500);
+        timer = setTimeout(() => { held = multi = true; selection.clear(); selection.add(id); canSend(); }, 480);
     });
     button.addEventListener('pointermove', event => {
         if (start && Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 10) cancel();
@@ -167,9 +196,12 @@ async function loadRecipients(secret) {
             get('recipient').append(personButton(id, entry.name));
         }
         get('settings-status').textContent = 'Sender credential saved.';
-        status.textContent = list.size ? 'Choose a recipient and add content.' : 'No usable recipients are available.';
+        status.textContent = list.size ? '' : 'No usable recipients are available.';
     } catch (error) {
-        get('settings-status').textContent = status.textContent = error.message;
+        const message = /^connack timeout$/i.test(error.message)
+            ? 'Could not load recipients. The messaging server did not respond in time. Try again in Settings.'
+            : error.message;
+        get('settings-status').textContent = status.textContent = message;
     } finally {
         get('save-sender').disabled = false;
         canSend();
@@ -182,6 +214,12 @@ get('save-sender').addEventListener('click', () => {
     else get('settings-status').textContent = 'Enter the scoped sender token.';
 });
 get('open-paper').addEventListener('click', openPaper);
+get('cancel-multi').addEventListener('click', () => {
+    multi = false;
+    selection.clear();
+    canSend();
+    get('recipient').firstElementChild?.focus();
+});
 get('back').addEventListener('click', () => {
     multi = false;
     selection.clear();

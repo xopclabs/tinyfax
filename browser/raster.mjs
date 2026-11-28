@@ -1,4 +1,4 @@
-export const MAX_RASTER = 4096;
+export const MAX_RASTER = 0xffff;
 export const WIDTH = 256;
 
 export function packRaster(pixels, width, height, limit = MAX_RASTER) {
