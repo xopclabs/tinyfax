@@ -1,1 +1,5 @@
 idf_component_register(SRCS "main.c" "secure_job.c" "secure_receiver.c" "secure_directory.c" PRIV_REQUIRES esp_driver_usb_serial_jtag esp_event esp_netif esp_hw_support esp_timer esp_wifi json mbedtls mqtt nvs_flash)
+option(TINYFAX_USB_PREVIEW "Emit accepted job previews on USB serial" OFF)
+if(TINYFAX_USB_PREVIEW)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TINYFAX_USB_PREVIEW=1)
+endif()

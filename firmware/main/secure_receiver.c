@@ -2,6 +2,13 @@
 #include "secure_job.h"
 
 #include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef TINYFAX_USB_PREVIEW
+#include "esp_timer.h"
+#include "mbedtls/base64.h"
+#include "mbedtls/platform_util.h"
+#endif
 #include <string.h>
 #include <time.h>
 
@@ -122,27 +129,126 @@ uint16_t tf_receiver_next_lookup(void)
     return generation;
 }
 
+#ifdef TINYFAX_USB_PREVIEW
+static bool preview_write(const char *line)
+{
+    size_t length = strlen(line);
+    return usb_serial_jtag_write_bytes(line, length, pdMS_TO_TICKS(20)) == (int)length;
+}
+
+void tf_preview_stage(const uint8_t id[16], const char *stage)
+{
+    char hex[33], line[128];
+    hex_encode(id, 16, hex);
+    snprintf(line, sizeof(line), "\nTFUSB1 %s STAGE %s\n", hex, stage);
+    preview_write(line);
+}
+
+void tf_preview_key(const uint8_t id[16], const char *role, const uint8_t key_id[16])
+{
+    char job[33], key[33], line[128];
+    hex_encode(id, 16, job);
+    hex_encode(key_id, 16, key);
+    snprintf(line, sizeof(line), "\nTFUSB1 %s KEY %s %s\n", job, role, key);
+    preview_write(line);
+}
+
+void tf_preview_reject(const uint8_t id[16], const char *reason)
+{
+    char hex[33], line[128], field[64];
+    hex_encode(id, 16, hex);
+    snprintf(field, sizeof(field), "%s", reason);
+    for (char *p = field; *p; p++) if (*p == ' ') *p = '-';
+    snprintf(line, sizeof(line), "\nTFUSB1 %s REJECT %s\n", hex, field);
+    preview_write(line);
+}
+
+static void preview_ciphertext(const uint8_t *data, size_t length)
+{
+    if (length < 255 || memcmp(data, "TFJ\x01", 4)) return;
+    size_t count = (size_t)data[169] * 256 + data[170];
+    if (count < 4 || length != 171 + count + 16 + 64) return;
+    char id[33], line[256];
+    hex_encode(data + 68, 16, id);
+    snprintf(line, sizeof(line), "\nTFUSB1 %s CIPHER %zu\n", id, count);
+    if (!preview_write(line)) return;
+    int64_t deadline = esp_timer_get_time() + 2000000;
+    for (size_t offset = 0; offset < count; offset += 144) {
+        unsigned char encoded[193];
+        size_t size = count - offset, written;
+        if (size > 144) size = 144;
+        if (esp_timer_get_time() >= deadline ||
+            mbedtls_base64_encode(encoded, sizeof(encoded), &written, data + 171 + offset, size)) return;
+        snprintf(line, sizeof(line), "\nTFUSB1 %s CIPHERTEXT %s\n", id, (char *)encoded);
+        if (!preview_write(line)) return;
+    }
+}
+
+static void preview_image(const struct tf_job *job, const char *id, const char *hash)
+{
+    // Each write must fit the 256-byte USB driver transmit buffer.
+    enum { chunk_size = 144 };
+    char line[256];
+    const uint8_t *raster = job->preview_raster;
+    size_t count = job->preview_length - 4;
+    int64_t deadline = esp_timer_get_time() + 2000000;
+    snprintf(line, sizeof(line), "\nTFUSB1 %s START %u %u %zu %s\n", id,
+             (unsigned)(raster[0] * 256 + raster[1]), (unsigned)(raster[2] * 256 + raster[3]), count, hash);
+    if (!preview_write(line)) return;
+    for (size_t offset = 0; offset < count; offset += chunk_size) {
+        unsigned char encoded[chunk_size / 3 * 4 + 1];
+        size_t size = count - offset, written;
+        if (size > chunk_size) size = chunk_size;
+        if (esp_timer_get_time() >= deadline ||
+            mbedtls_base64_encode(encoded, sizeof(encoded), &written, raster + 4 + offset, size)) return;
+        snprintf(line, sizeof(line), "\nTFUSB1 %s DATA %zu %s\n", id, offset / chunk_size, (char *)encoded);
+        if (!preview_write(line)) return;
+    }
+    snprintf(line, sizeof(line), "\nTFUSB1 %s END\n", id);
+    preview_write(line);
+}
+#endif
+
 static void receive_job(const uint8_t *data, size_t len, const uint8_t *key_id, const uint8_t *key)
 {
-    struct tf_job job;
+    struct tf_job job = {0};
     uint32_t now = time(NULL);
     xSemaphoreTake(lock, portMAX_DELAY);
     if (!key && !directory_mode && signer_ready) {
         key = approved;
         key_id = signer;
     }
+#ifdef TINYFAX_USB_PREVIEW
+    uint8_t unseen_id[16] = {0};
+    const uint8_t *wire_id = len >= 84 ? data + 68 : unseen_id;
+    tf_preview_stage(wire_id, "received");
+    preview_ciphertext(data, len);
+#endif
     const char *error = key ? tf_verify_job(data, len, now, recipient, recipient_key,
                                            sender, key_id, key, private_key, &job) : "authorization";
     if (!error) error = record_job(&job, now);
-    xSemaphoreGive(lock);
     if (error) {
         ESP_LOGW(tag, "Job rejected: %s", error);
-        return;
+#ifdef TINYFAX_USB_PREVIEW
+        tf_preview_reject(wire_id, error);
+#endif
+    } else {
+        char id[33], hash[65];
+        hex_encode(job.id, sizeof(job.id), id);
+        hex_encode(job.raster_hash, sizeof(job.raster_hash), hash);
+        ESP_LOGI(tag, "Job accepted: id=%s raster_sha256=%s", id, hash);
+#ifdef TINYFAX_USB_PREVIEW
+        tf_preview_stage(job.id, "accepted");
+        preview_image(&job, id, hash);
+#endif
     }
-    char id[33], hash[65];
-    hex_encode(job.id, sizeof(job.id), id);
-    hex_encode(job.raster_hash, sizeof(job.raster_hash), hash);
-    ESP_LOGI(tag, "Job accepted: id=%s raster_sha256=%s", id, hash);
+#ifdef TINYFAX_USB_PREVIEW
+    if (job.preview_raster) {
+        mbedtls_platform_zeroize(job.preview_raster, job.preview_length);
+        free(job.preview_raster);
+    }
+#endif
+    xSemaphoreGive(lock);
 }
 
 void tf_receiver_job(const uint8_t *data, size_t len)

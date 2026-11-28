@@ -12,11 +12,13 @@ The milestones below describe what to deliver and how to verify it. Use OpenSpec
 
 1. [x] **Build the browser-to-ESP32 test path.** Send a fixed payload through the selected broker. Verify online and offline delivery and distinguish broker acknowledgment from device receipt.
 2. [x] **Build secure job acceptance.** Define topic permissions, the member and key directory, and the signed, encrypted job format. Provision test identities by hand. Verify that the receiver rejects invalid and unauthorized jobs and does not accept a duplicate after reboot.
-3. [ ] **Deploy the sender.** Add recipient selection, browser credential storage, text and image composition, raster preview, and send feedback. Send both text and an image to a remote ESP32 with the sender's ESP32 off. The receiver records the accepted raster without a printer attached.
+3. [x] **Refine the browser workspace.** Compare the current UI with the prototype and fix layout and interaction differences on desktop and narrow screens. Review recipient selection, composition, raster preview, and send feedback without a printer attached.
+4. [x] **Display accepted jobs on a PC.** Build test firmware and a PC CLI or app that replace only printing. Keep the browser, MQTT broker, and secure job path unchanged. The ESP32 verifies the signature and decrypts with its device-held key. It sends the accepted raster over USB serial for the PC to display. The PC does not need the device's private key.
+5. [ ] **Deploy the sender and test messaging without a printer.** Send text and image jobs to a remote ESP32 with the sender's ESP32 off. Verify that the PC displays the expected raster and that the browser distinguishes broker acknowledgment from device receipt.
 
 ## 3. Make the appliance work with the P21
 
-Start after the paper-free sender demo and once the breakout boards arrive.
+Start after the browser UI review and paper-free messaging demo are complete, and once the breakout boards are soldered.
 
 1. [ ] **Rewrite the P21 integration for ESP32.** Connect the job receiver to a driver that consumes validated raster data. Verify physical output, paper-free keepalive, and USB reconnection.
 2. [ ] **Handle interrupted prints.** Test printer unavailability, USB disconnect during a job, and reboot around USB submission. Define what happens when the device cannot tell whether a job printed. Keep routine messaging tests paper-free.

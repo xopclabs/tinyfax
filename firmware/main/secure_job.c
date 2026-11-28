@@ -90,6 +90,9 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
     mbedtls_mpi_init(&s);
     mbedtls_gcm_init(&gcm);
     const uint8_t *sig = data + len - 64;
+#ifdef TINYFAX_USB_PREVIEW
+    tf_preview_key(data + 68, "signer", signer);
+#endif
     if (mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_SECP256R1) ||
         read_point(&group, &point, signing_public) ||
         mbedtls_sha256_starts(&hash, 0) ||
@@ -98,7 +101,13 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
         mbedtls_mpi_read_binary(&r, sig, 32) || mbedtls_mpi_read_binary(&s, sig + 32, 32) ||
         mbedtls_ecdsa_verify(&group, digest, sizeof(digest), &point, &r, &s)) goto cleanup;
 
+#ifdef TINYFAX_USB_PREVIEW
+    tf_preview_stage(data + 68, "signature");
+#endif
     error = "encryption";
+#ifdef TINYFAX_USB_PREVIEW
+    tf_preview_key(data + 68, "recipient", recipient_key);
+#endif
     const uint8_t *nonce = data + 157;
     const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
     if (read_point(&group, &point, data + 92) ||
@@ -111,6 +120,9 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
         mbedtls_gcm_auth_decrypt(&gcm, raster_len, nonce, 12, data, 171,
                                 data + 171 + raster_len, 16, data + 171, raster)) goto cleanup;
 
+#ifdef TINYFAX_USB_PREVIEW
+    tf_preview_stage(data + 68, "decrypted");
+#endif
     error = "raster";
     unsigned width = be16(raster), height = be16(raster + 2);
     unsigned stride = (width + 7) / 8;
@@ -126,13 +138,21 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
     memcpy(out->id, data + 68, 16);
     out->expiry = expiry;
     error = NULL;
+#ifdef TINYFAX_USB_PREVIEW
+    tf_preview_stage(data + 68, "raster");
+    out->preview_raster = raster;
+    out->preview_length = raster_len;
+    raster = NULL;
+#endif
 
 cleanup:
     mbedtls_platform_zeroize(secret, sizeof(secret));
     mbedtls_platform_zeroize(prk, sizeof(prk));
     mbedtls_platform_zeroize(aes_key, sizeof(aes_key));
-    mbedtls_platform_zeroize(raster, raster_len);
-    free(raster);
+    if (raster) {
+        mbedtls_platform_zeroize(raster, raster_len);
+        free(raster);
+    }
     mbedtls_gcm_free(&gcm);
     mbedtls_mpi_free(&s);
     mbedtls_mpi_free(&r);
