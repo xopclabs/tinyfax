@@ -200,11 +200,15 @@ async function loadRecipients(secret) {
     }
 }
 
-function readHandoff() {
-    const fields = new URLSearchParams(location.hash.slice(1));
-    if (!fields.has('credential')) return null;
-    history.replaceState(null, '', '#settings');
-    route();
+function parseHandoff(value) {
+    let code = value.trim();
+    if (/^https?:\/\//i.test(code)) {
+        const link = new URL(code);
+        if (link.origin !== location.origin || link.pathname !== location.pathname)
+            throw new Error('Use an enrollment link for this Tinyfax site.');
+        code = link.hash;
+    }
+    const fields = new URLSearchParams(code.replace(/^#/, ''));
     const root = fields.get('root'), member = fields.get('member'), secret = fields.get('credential');
     if (!validId(member) || !root || !/^[a-z0-9/-]{1,64}$/i.test(root) || !secret || secret.length > 511)
         throw new Error('Invalid printer enrollment link.');
@@ -243,7 +247,8 @@ async function enrollBrowser() {
     await useCredential(identity, 'member-identity');
     get('settings-status').textContent = 'Browser enrolled.';
     get('retry-enrollment').hidden = true;
-    get('enrollment-guide').hidden = true;
+    history.replaceState(null, '', '#compose');
+    route();
     watchMembers();
 }
 
@@ -311,15 +316,42 @@ function watchMembers() {
     });
 }
 
-async function attemptEnrollment() {
-    get('retry-enrollment').disabled = true;
-    get('settings-status').textContent = 'Waiting for your printer to approve this browser…';
-    try { await enrollBrowser(); }
-    catch (error) {
-        get('settings-status').textContent = error.message;
-        get('retry-enrollment').hidden = false;
-    } finally { get('retry-enrollment').disabled = false; }
+let enrolling = false;
+async function attemptEnrollment(handoff) {
+    if (enrolling) return;
+    enrolling = true;
+    const form = get('enrollment-form');
+    const controls = [...form.elements, get('retry-enrollment')];
+    for (const control of controls) control.disabled = true;
+    get('enrollment-status').textContent = 'Waiting for your printer to approve this browser…';
+    try {
+        if (handoff) {
+            await useCredential(handoff, 'member-identity');
+            identity = handoff;
+            route();
+        }
+        await enrollBrowser();
+    } catch (error) {
+        get('enrollment-status').textContent = error.message;
+        get('retry-enrollment').hidden = identity === bench;
+    } finally {
+        for (const control of controls) control.disabled = false;
+        enrolling = false;
+    }
 }
+
+get('enrollment-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (enrolling || identity.approved) return;
+    const input = get('enrollment-code');
+    try {
+        const handoff = parseHandoff(input.value);
+        input.value = '';
+        void attemptEnrollment(handoff);
+    } catch (error) {
+        get('enrollment-status').textContent = error.message;
+    }
+});
 
 get('retry-enrollment').addEventListener('click', () => {
     if (identity !== bench && !identity.approved) void attemptEnrollment();
@@ -346,9 +378,12 @@ get('back').addEventListener('click', () => {
 });
 narrow.addEventListener('change', () => { multi = false; canSend(); });
 function route() {
-    const settings = location.hash === '#settings';
+    const needsEnrollment = !identity.approved && (!benchEnabled || identity !== bench);
+    const settings = !needsEnrollment && location.hash === '#settings';
+    get('enrollment').hidden = !needsEnrollment;
+    get('settings-nav').hidden = needsEnrollment;
     get('settings').hidden = !settings;
-    get('workspace').hidden = settings;
+    get('workspace').hidden = needsEnrollment || settings;
 }
 window.addEventListener('hashchange', route);
 route();
@@ -382,7 +417,13 @@ get('send-compose').addEventListener('click', async () => {
 });
 
 async function restoreIdentity() {
-    const handoff = readHandoff();
+    const fragment = location.hash;
+    let handoff;
+    if (new URLSearchParams(fragment.slice(1)).has('credential')) {
+        history.replaceState(null, '', '#enroll');
+        try { handoff = parseHandoff(fragment); }
+        catch (error) { get('enrollment-status').textContent = error.message; }
+    }
     const saved = await useCredential(undefined, 'member-identity');
     if (handoff || saved) {
         identity = handoff ?? saved;
@@ -391,14 +432,15 @@ async function restoreIdentity() {
         }
         if (handoff) await useCredential(identity, 'member-identity');
         if (identity.approved) {
-            get('enrollment-guide').hidden = true;
+            if (location.hash === '#enroll') history.replaceState(null, '', '#compose');
             get('settings-status').textContent = 'Browser enrolled.';
             watchMembers();
         } else if (handoff) await attemptEnrollment();
         else {
             get('retry-enrollment').hidden = false;
-            get('settings-status').textContent = 'Open enrollment on your printer, then retry here.';
+            get('enrollment-status').textContent = 'Open enrollment on your printer, then retry here.';
         }
+        route();
         return;
     }
     if (benchEnabled) {
@@ -409,5 +451,5 @@ async function restoreIdentity() {
     get('people-status').textContent = 'Open the enrollment link from your printer’s Settings.';
 }
 restoreIdentity().catch(error => {
-    get('settings-status').textContent = get('people-status').textContent = error.message;
+    get('enrollment-status').textContent = get('settings-status').textContent = get('people-status').textContent = error.message;
 });

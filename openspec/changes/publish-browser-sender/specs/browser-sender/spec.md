@@ -34,9 +34,9 @@ The sender SHALL show eligible directory members. It SHALL omit printer status a
 
 ### Requirement: Separate sender Settings
 
-The hosted sender SHALL keep Settings separate from Paper. An unenrolled browser SHALL direct the owner to enroll through the printer's Settings. The hosted sender SHALL NOT show manual credential entry, public-key export, or bench diagnostics in the owner workflow.
+The hosted sender SHALL keep Settings separate from Paper. The hosted sender SHALL show only enrollment until the browser is approved. A fresh visit SHALL accept a pasted printer enrollment link or its full code. A printer link SHALL start enrollment automatically. An approved browser SHALL open Paper. The hosted sender SHALL NOT show manual credential entry, public-key export, or bench diagnostics in the owner workflow.
 
 #### Scenario: Edit sender setup
 
 - **WHEN** a fresh browser opens Settings on the hosted sender without an enrollment link
-- **THEN** Settings tells the owner where to start enrollment and offers a way back to Paper
+- **THEN** the enrollment page tells the owner where to get a link or code and keeps Paper hidden until approval

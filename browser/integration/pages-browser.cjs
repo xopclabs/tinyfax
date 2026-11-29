@@ -64,7 +64,7 @@ async function run() {
         const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
-        await page.addInitScript(port => {
+        const redirectBroker = port => {
             const WebSocketImpl = window.WebSocket;
             window.WebSocket = class extends WebSocketImpl {
                 constructor(url, protocols) {
@@ -72,24 +72,35 @@ async function run() {
                     super(`ws://127.0.0.1:${port}`, protocols);
                 }
             };
-        }, http.address().port);
+        };
+        await page.addInitScript(redirectBroker, http.address().port);
         await page.goto(url);
         assert.equal(await page.evaluate(() => typeof mqtt.connect), 'function');
-        await page.getByRole('link', { name: 'Settings' }).click();
-        assert.match(await page.locator('#enrollment-guide').innerText(), /Enroll new browser/);
+        await page.getByRole('heading', { name: 'Enroll this browser' }).waitFor();
+        assert.equal(await page.locator('#workspace').isVisible(), false);
+        assert.equal(await page.locator('#settings-nav').isVisible(), false);
         assert.equal(await page.locator('#token, #signer').count(), 0);
-        await page.goto(url + '?' + '#' + new URLSearchParams({ member, root, credential: 'fixture-credential' }));
-        await page.waitForFunction(() => document.querySelector('#settings-status').textContent.includes('not approved yet'), null, { timeout: 12000 })
+        const code = new URLSearchParams({ member, root, credential: 'fixture-credential' });
+        await page.getByLabel('Enrollment link or code').fill('invalid');
+        await page.getByRole('button', { name: 'Enroll', exact: true }).click();
+        assert.match(await page.locator('#enrollment-status').innerText(), /Invalid printer enrollment/);
+        await page.getByLabel('Enrollment link or code').fill(`${url}#${code}`);
+        await page.getByRole('button', { name: 'Enroll', exact: true }).click();
+        await page.waitForFunction(() => document.querySelector('#enrollment-status').textContent.includes('not approved yet'), null, { timeout: 12000 })
             .catch(error => { throw Error(`${error.message} (${errors.join('; ')})`); });
         assert.equal(enrollment.length, 1);
-        assert.equal(new URL(page.url()).hash, '#settings');
+        assert.equal(await page.locator('#workspace').isVisible(), false);
+        assert.equal(await page.getByLabel('Enrollment link or code').inputValue(), '');
         approve = true;
         await page.getByRole('button', { name: 'Retry enrollment' }).click();
-        await page.getByText('Browser enrolled.', { exact: true }).waitFor();
+        await page.locator('#workspace').waitFor();
         assert.deepEqual(enrollment[1], enrollment[0]);
+        await page.goto(`${url}?prefilled#${code}`);
+        await page.locator('#workspace').waitFor();
+        assert.equal(new URL(page.url()).hash, '#compose');
+        assert.equal(enrollment.length, 2);
         await page.reload();
-        await page.getByText('Browser enrolled.', { exact: true }).waitFor();
-        await page.getByRole('link', { name: 'Back to Tinyfax' }).click();
+        await page.locator('#workspace').waitFor();
         const self = page.getByRole('button', { name: 'Carol (you)' });
         await self.click();
         assert.equal(await self.getAttribute('aria-pressed'), 'true');
@@ -104,6 +115,12 @@ async function run() {
         await page.locator('#paper').waitFor({ state: 'visible' });
         assert.equal(await page.locator('#targets').innerText(), 'Carol');
         assert.deepEqual(errors, []);
+        const fresh = await browser.newPage();
+        await fresh.addInitScript(redirectBroker, http.address().port);
+        await fresh.goto(`${url}#${code}`);
+        await fresh.locator('#workspace').waitFor();
+        assert.equal(new URL(fresh.url()).hash, '#compose');
+        assert.equal(enrollment.length, 3);
         for (const file of expectedFiles) assert(requests.includes(file === 'index.html' ? prefix : prefix + file), file);
         console.log('PASS static project path, hosted Settings, enrollment retry and restore, desktop and narrow self-send');
     } finally {
