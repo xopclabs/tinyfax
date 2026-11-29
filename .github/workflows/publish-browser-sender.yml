@@ -1,0 +1,45 @@
+name: Publish Tinyfax sender
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tinyfax-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: browser/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: browser
+      - run: node --test
+        working-directory: browser
+      - run: node browser/build-pages.cjs "$RUNNER_TEMP/tinyfax-pages"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/tinyfax-pages
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy the sender
+        id: deploy
+        uses: actions/deploy-pages@v4

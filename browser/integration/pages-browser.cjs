@@ -1,0 +1,118 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { createServer } = require('node:http');
+const { mkdtempSync, readFileSync, readdirSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { chromium } = require('playwright-core');
+const { WebSocketServer } = require('ws');
+const mqtt = require('mqtt-packet');
+
+const root = 'tinyfax-test/pages-fixture';
+const member = '01'.repeat(16);
+const prefix = '/tinyfax/';
+const expectedFiles = ['composer.mjs', 'editor.mjs', 'index.html', 'mqtt.js', 'paper.mjs', 'raster.mjs', 'secure-job.mjs', 'sender.js', 'workspace.css'];
+
+async function run() {
+    const folder = mkdtempSync(join(tmpdir(), 'tinyfax-pages-'));
+    const key = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const raw = Buffer.from(await crypto.subtle.exportKey('raw', key.publicKey)).toString('hex');
+    const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', js: 'text/javascript' };
+    const requests = [], jobs = [], enrollment = [];
+    let approve = false;
+    const http = createServer((req, response) => {
+        requests.push(req.url);
+        const pathname = new URL(req.url, 'http://localhost').pathname;
+        const file = pathname === prefix ? 'index.html' : pathname.slice(prefix.length);
+        if (!req.url.startsWith(prefix) || !expectedFiles.includes(file)) return response.writeHead(404).end();
+        response.writeHead(200, { 'content-type': types[file.split('.').at(-1)] }).end(readFileSync(join(folder, file)));
+    });
+    const ws = new WebSocketServer({ server: http });
+    const options = { protocolVersion: 5 };
+    ws.on('connection', socket => {
+        const send = packet => socket.send(mqtt.generate(packet, options));
+        const record = (topic, payload) => send({ cmd: 'publish', topic, payload: JSON.stringify(payload), retain: true });
+        const parser = mqtt.parser(options);
+        parser.on('packet', p => {
+            if (p.cmd === 'connect') send({ cmd: 'connack', reasonCode: 0 });
+            if (p.cmd === 'subscribe') {
+                send({ cmd: 'suback', messageId: p.messageId, granted: p.subscriptions.map(() => 1) });
+                for (const { topic } of p.subscriptions) {
+                    if (topic === `${root}/members`) record(topic, { members: [{ id: member, name: 'Carol' }] });
+                    if (topic === `${root}/encryption/+`) record(`${root}/encryption/${member}`, { id: '02'.repeat(16), key: raw });
+                    if (topic === `${root}/signing/${member}` && approve && enrollment.length) record(topic, { keys: [enrollment.at(-1)] });
+                }
+            }
+            if (p.cmd !== 'publish') return;
+            if (p.topic === `${root}/enroll/${member}`) {
+                enrollment.push(JSON.parse(p.payload));
+                if (approve) record(`${root}/signing/${member}`, { keys: [enrollment.at(-1)] });
+            } else jobs.push(p);
+            if (p.qos === 1) send({ cmd: 'puback', messageId: p.messageId });
+        });
+        socket.on('message', data => parser.parse(data));
+    });
+    let browser;
+    try {
+        execFileSync(process.execPath, [resolve(__dirname, '../build-pages.cjs'), folder]);
+        assert.deepEqual(readdirSync(folder).sort(), expectedFiles);
+        const entry = readFileSync(join(folder, 'index.html'), 'utf8');
+        assert.doesNotMatch(entry, /data-bench|id="bench-setup"|Sender token|Show browser public key/);
+        await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+        const url = `http://127.0.0.1:${http.address().port}${prefix}`;
+        browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/etc/profiles/per-user/xopc/bin/chromium' });
+        const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await page.addInitScript(port => {
+            const WebSocketImpl = window.WebSocket;
+            window.WebSocket = class extends WebSocketImpl {
+                constructor(url, protocols) {
+                    if (new URL(url).hostname !== 'mqtt.flespi.io') throw Error('Unexpected WebSocket endpoint');
+                    super(`ws://127.0.0.1:${port}`, protocols);
+                }
+            };
+        }, http.address().port);
+        await page.goto(url);
+        assert.equal(await page.evaluate(() => typeof mqtt.connect), 'function');
+        await page.getByRole('link', { name: 'Settings' }).click();
+        assert.match(await page.locator('#enrollment-guide').innerText(), /Enroll new browser/);
+        assert.equal(await page.locator('#token, #signer').count(), 0);
+        await page.goto(url + '?' + '#' + new URLSearchParams({ member, root, credential: 'fixture-credential' }));
+        await page.waitForFunction(() => document.querySelector('#settings-status').textContent.includes('not approved yet'), null, { timeout: 12000 })
+            .catch(error => { throw Error(`${error.message} (${errors.join('; ')})`); });
+        assert.equal(enrollment.length, 1);
+        assert.equal(new URL(page.url()).hash, '#settings');
+        approve = true;
+        await page.getByRole('button', { name: 'Retry enrollment' }).click();
+        await page.getByText('Browser enrolled.', { exact: true }).waitFor();
+        assert.deepEqual(enrollment[1], enrollment[0]);
+        await page.reload();
+        await page.getByText('Browser enrolled.', { exact: true }).waitFor();
+        await page.getByRole('link', { name: 'Back to Tinyfax' }).click();
+        const self = page.getByRole('button', { name: 'Carol (you)' });
+        await self.click();
+        assert.equal(await self.getAttribute('aria-pressed'), 'true');
+        assert.equal(await page.locator('#my-printer, .status-dot, .print-counts').count(), 0);
+        await page.getByRole('button', { name: 'Add text' }).click();
+        await page.getByRole('button', { name: 'Send', exact: true }).click();
+        await page.waitForFunction(() => document.querySelector('#compose-status').textContent === '' && !document.querySelector('#send-compose').disabled);
+        assert.equal(jobs.length, 1);
+        assert.equal(jobs[0].topic, `${root}/to/${member}`);
+        await page.setViewportSize({ width: 390, height: 780 });
+        await self.tap().catch(() => self.click());
+        await page.locator('#paper').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#targets').innerText(), 'Carol');
+        assert.deepEqual(errors, []);
+        for (const file of expectedFiles) assert(requests.includes(file === 'index.html' ? prefix : prefix + file), file);
+        console.log('PASS static project path, hosted Settings, enrollment retry and restore, desktop and narrow self-send');
+    } finally {
+        await browser?.close();
+        for (const socket of ws.clients) socket.terminate();
+        ws.close();
+        if (http.listening) await new Promise(resolve => http.close(resolve));
+        rmSync(folder, { recursive: true, force: true });
+    }
+}
+
+run().catch(error => { console.error(error.message); process.exitCode = 1; });

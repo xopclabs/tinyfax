@@ -3,19 +3,15 @@ import { mountEditor } from './editor.mjs';
 import { getSigningPair, requestResult } from './sender.js';
 
 const get = id => document.getElementById(id);
-const base = 'tinyfax-test/secure-v1';
-const sender = '01' + '00'.repeat(15);
-const signer = '03' + '00'.repeat(15);
+const bench = { root: 'tinyfax-test/secure-v1', member: '01' + '00'.repeat(15), signer: '03' + '00'.repeat(15) };
+let identity = bench;
+let memberDirectory;
+const signingScope = () => identity === bench ? 'signer' : `${identity.root}/${identity.member}`;
+const toHex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 const fromHex = value => Uint8Array.from(value.match(/../g), pair => parseInt(pair, 16));
 const validId = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 const recipients = new Map();
-// These mock values describe unavailable printer data and never affect sending.
-const mockPrinterDisplay = { ownReady: true, sent: '–', received: '–' };
-function showMockReadiness(icon, ready) {
-    icon.classList.toggle('printer-ready', ready);
-    icon.setAttribute('aria-label', ready ? 'Printer ready (mock)' : 'Printer not ready (mock)');
-}
-showMockReadiness(get('my-printer'), mockPrinterDisplay.ownReady);
+const benchEnabled = document.documentElement.hasAttribute('data-bench');
 let credential, raster, sending = false;
 
 const selection = new Set();
@@ -57,24 +53,16 @@ function personButton(id, name) {
     heading.className = 'person-heading';
     const label = document.createElement('span');
     label.className = 'person-name';
-    label.textContent = name;
-    const dot = document.createElement('span');
-    dot.className = 'status-dot';
-    dot.setAttribute('role', 'img');
-    showMockReadiness(dot, get('recipient').childElementCount % 2 === 0);
-    heading.append(label, dot);
-    const counts = document.createElement('span');
-    counts.className = 'print-counts';
-    for (const [field, arrow] of [['sent', '↗'], ['received', '↙']]) {
-        const count = document.createElement('span');
-        count.textContent = `${arrow} ${mockPrinterDisplay[field]} ${field}`;
-        count.setAttribute('role', 'img');
-        count.setAttribute('aria-label', `Prints ${field}: unknown`);
-        counts.append(count);
-    }
-    details.append(heading, counts);
+    const own = id === identity.member;
+    label.textContent = own ? `${name} (you)` : name;
+    heading.append(label);
+    details.append(heading);
     button.append(avatar, details);
     button.dataset.id = id;
+    if ((own && identity === bench) || !recipients.get(id).key) {
+        button.disabled = true;
+        return button;
+    }
     let timer, held = false, start;
     const cancel = () => clearTimeout(timer);
     button.addEventListener('pointerdown', event => {
@@ -96,18 +84,18 @@ function personButton(id, name) {
     return button;
 }
 
-async function useCredential(value) {
+async function useCredential(value, field = 'credential') {
     const opening = indexedDB.open('tinyfax-sender', 1);
     opening.onupgradeneeded = () => opening.result.createObjectStore('settings');
     const db = await requestResult(opening);
     try {
-        if (value === undefined) return await requestResult(db.transaction('settings').objectStore('settings').get('credential'));
+        if (value === undefined) return await requestResult(db.transaction('settings').objectStore('settings').get(field));
         const tx = db.transaction('settings', 'readwrite');
         const done = new Promise((resolve, reject) => {
             tx.oncomplete = resolve;
             tx.onabort = () => reject(tx.error);
         });
-        tx.objectStore('settings').put(value, 'credential');
+        tx.objectStore('settings').put(value, field);
         await done;
     } finally {
         db.close();
@@ -157,6 +145,8 @@ async function retained(client, topics, waitForAll) {
 }
 
 async function loadRecipients(secret) {
+    if (identity !== bench) return watchMembers();
+    const { root: base, member: sender } = bench;
     const status = get('people-status');
     get('save-sender').disabled = true;
     selection.clear();
@@ -186,6 +176,8 @@ async function loadRecipients(secret) {
                     resolved.set(id, { key, keyId: record.id, name: typeof name === 'string' && name ? name : id });
                 } catch { /* An invalid curve point is not a usable key. */ }
             }
+            const ownName = ids.get(sender);
+            resolved.set(sender, { name: typeof ownName === 'string' && ownName ? ownName : 'This browser' });
             return resolved;
         });
         await useCredential(secret);
@@ -208,7 +200,132 @@ async function loadRecipients(secret) {
     }
 }
 
-get('save-sender').addEventListener('click', () => {
+function readHandoff() {
+    const fields = new URLSearchParams(location.hash.slice(1));
+    if (!fields.has('credential')) return null;
+    history.replaceState(null, '', '#settings');
+    route();
+    const root = fields.get('root'), member = fields.get('member'), secret = fields.get('credential');
+    if (!validId(member) || !root || !/^[a-z0-9/-]{1,64}$/i.test(root) || !secret || secret.length > 511)
+        throw new Error('Invalid printer enrollment link.');
+    return { root, member, secret, approved: false };
+}
+
+async function enrollBrowser() {
+    const current = identity;
+    const pair = await getSigningPair(signingScope());
+    const bytes = await crypto.subtle.exportKey('raw', pair.publicKey);
+    const key = toHex(bytes);
+    const id = toHex((await crypto.subtle.digest('SHA-256', bytes)).slice(0, 16));
+    const topic = `${current.root}/signing/${current.member}`;
+    await withBroker(current.secret, async client => {
+        let handler, timer;
+        try {
+            const approved = new Promise((resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('Browser not approved yet. Open enrollment on your printer and try again.')), 8000);
+                handler = (name, data) => {
+                    if (name !== topic || data.length > 8192) return;
+                    try {
+                        const { keys } = JSON.parse(new TextDecoder().decode(data));
+                        if (Array.isArray(keys) && keys.some(entry => entry.id === id && entry.key === key)) resolve();
+                    } catch { /* Wait for a valid approval record. */ }
+                };
+                client.on('message', handler);
+            });
+            await Promise.all([approved, client.subscribeAsync(topic, { qos: 1 }).then(() =>
+                client.publishAsync(`${current.root}/enroll/${current.member}`, JSON.stringify({ id, key, label: 'Browser ' + id.slice(0, 8) }), { qos: 0 }))]);
+        } finally {
+            clearTimeout(timer);
+            client.off('message', handler);
+        }
+    });
+    identity = { ...current, signer: id, approved: true };
+    await useCredential(identity, 'member-identity');
+    get('settings-status').textContent = 'Browser enrolled.';
+    get('retry-enrollment').hidden = true;
+    get('enrollment-guide').hidden = true;
+    watchMembers();
+}
+
+function watchMembers() {
+    if (!identity.approved || memberDirectory) return;
+    const current = identity;
+    const memberTopic = `${current.root}/members`, prefix = `${current.root}/encryption/`;
+    let members = new Map(), keys = new Map(), pending = Promise.resolve();
+    const client = memberDirectory = mqtt.connect('wss://mqtt.flespi.io/mqtt', {
+        protocolVersion: 5, username: current.secret, clean: true, reconnectPeriod: 3000, connectTimeout: 7000,
+    });
+    credential = current.secret;
+    const repaint = () => {
+        const existing = new Map(Array.from(get('recipient').children, row => [row.dataset.id, row]));
+        for (const [id] of recipients) if (!members.has(id) || !keys.has(id)) {
+            recipients.delete(id);
+            selection.delete(id);
+            existing.get(id)?.remove();
+        }
+        for (const [id, name] of members) {
+            const key = keys.get(id);
+            if (!key) continue;
+            const previous = recipients.get(id);
+            recipients.set(id, { name, ...key });
+            if (!previous || previous.name !== name) {
+                const row = personButton(id, name);
+                if (previous) existing.get(id)?.replaceWith(row);
+                else get('recipient').append(row);
+            }
+        }
+        get('people-status').textContent = recipients.size ? '' : 'Waiting for the member directory…';
+        canSend();
+    };
+    client.on('connect', () => {
+        client.subscribeAsync([memberTopic, `${prefix}+`], { qos: 1 }).catch(() => {
+            get('people-status').textContent = 'Could not load recipients.';
+        });
+    });
+    client.on('close', () => {
+        pending = pending.then(() => {
+            members = new Map(); keys = new Map(); repaint();
+            get('people-status').textContent = 'Reconnecting to the messaging server…';
+        });
+    });
+    client.on('error', () => { get('people-status').textContent = 'Could not load recipients.'; });
+    client.on('message', (topic, bytes) => {
+        pending = pending.then(async () => {
+            let record;
+            try { if (bytes.length <= 8192) record = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* Treat malformed records as unavailable. */ }
+            if (topic === memberTopic) {
+                members = new Map();
+                if (Array.isArray(record?.members) && record.members.length <= 64) for (const entry of record.members) {
+                    if (validId(entry?.id)) members.set(entry.id, typeof entry.name === 'string' && entry.name ? entry.name : entry.id);
+                }
+            } else if (topic.startsWith(prefix)) {
+                const id = topic.slice(prefix.length);
+                keys.delete(id);
+                if (validId(id) && validId(record?.id) && /^04[0-9a-f]{128}$/.test(record.key)) try {
+                    const key = await crypto.subtle.importKey('raw', fromHex(record.key), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+                    keys.set(id, { key, keyId: record.id });
+                } catch { /* An invalid curve point is not a usable key. */ }
+            }
+            repaint();
+        });
+    });
+}
+
+async function attemptEnrollment() {
+    get('retry-enrollment').disabled = true;
+    get('settings-status').textContent = 'Waiting for your printer to approve this browser…';
+    try { await enrollBrowser(); }
+    catch (error) {
+        get('settings-status').textContent = error.message;
+        get('retry-enrollment').hidden = false;
+    } finally { get('retry-enrollment').disabled = false; }
+}
+
+get('retry-enrollment').addEventListener('click', () => {
+    if (identity !== bench && !identity.approved) void attemptEnrollment();
+});
+get('save-sender')?.addEventListener('click', () => {
+    if (!benchEnabled || identity !== bench) return;
     const value = get('token').value.trim() || credential;
     if (value) void loadRecipients(value);
     else get('settings-status').textContent = 'Enter the scoped sender token.';
@@ -238,6 +355,7 @@ route();
 mountEditor(bytes => { raster = bytes; canSend(); });
 get('send-compose').addEventListener('click', async () => {
     if (sending || !selection.size || !credential || !raster) return;
+    const { root: base, member: sender, signer } = identity;
     const snapshot = [...selection].map(id => [id, recipients.get(id)]);
     const packed = raster;
     const secret = credential;
@@ -250,20 +368,46 @@ get('send-compose').addEventListener('click', async () => {
             const id = crypto.randomUUID().replaceAll('-', '');
             const publication = await encodeFixtureJob({
                 ids: [sender, recipient, signer, entry.keyId, id].map(fromHex),
-                issuedAt: Math.floor(Date.now() / 1000), signingKey: (await getSigningPair()).privateKey,
+                issuedAt: Math.floor(Date.now() / 1000), signingKey: (await getSigningPair(signingScope())).privateKey,
                 recipientKey: entry.key, raster: packed,
             });
-            await withBroker(secret, client => client.publishAsync(`${base}/inbox/${recipient}/from/${sender}`, publication, { qos: 1, retain: false }));
+            await withBroker(secret, client => client.publishAsync(identity === bench ? `${base}/inbox/${recipient}/from/${sender}` : `${base}/to/${recipient}`, publication, { qos: 1, retain: false }));
             return [entry.name, true];
         } catch { return [entry.name, false]; }
     }));
-    const names = confirmed => results.filter(([, ok]) => ok === confirmed).map(([name]) => name).join(', ');
-    status.textContent = [names(true) && `Broker acknowledged: ${names(true)}.`, names(false) && `Could not confirm: ${names(false)}.`].filter(Boolean).join(' ');
+    const unconfirmed = results.filter(([, ok]) => !ok).map(([name]) => name).join(', ');
+    status.textContent = unconfirmed ? `Could not confirm sending to ${unconfirmed}.` : '';
     sending = false;
     canSend();
 });
 
-useCredential().then(saved => {
-    if (saved) void loadRecipients(saved);
-    else get('people-status').textContent = 'Set up this browser in Settings.';
-}).catch(() => { get('people-status').textContent = 'Could not restore the sender credential.'; });
+async function restoreIdentity() {
+    const handoff = readHandoff();
+    const saved = await useCredential(undefined, 'member-identity');
+    if (handoff || saved) {
+        identity = handoff ?? saved;
+        if (handoff && saved?.approved && handoff.root === saved.root && handoff.member === saved.member) {
+            identity = { ...saved, secret: handoff.secret };
+        }
+        if (handoff) await useCredential(identity, 'member-identity');
+        if (identity.approved) {
+            get('enrollment-guide').hidden = true;
+            get('settings-status').textContent = 'Browser enrolled.';
+            watchMembers();
+        } else if (handoff) await attemptEnrollment();
+        else {
+            get('retry-enrollment').hidden = false;
+            get('settings-status').textContent = 'Open enrollment on your printer, then retry here.';
+        }
+        return;
+    }
+    if (benchEnabled) {
+        get('bench-setup').hidden = false;
+        const legacy = await useCredential();
+        if (legacy) { await loadRecipients(legacy); return; }
+    }
+    get('people-status').textContent = 'Open the enrollment link from your printer’s Settings.';
+}
+restoreIdentity().catch(error => {
+    get('settings-status').textContent = get('people-status').textContent = error.message;
+});

@@ -1,4 +1,4 @@
-let signingPair;
+const signingPairs = new Map();
 
 export function requestResult(request) {
     return new Promise((resolve, reject) => {
@@ -7,12 +7,12 @@ export function requestResult(request) {
     });
 }
 
-async function loadSigningPair() {
+async function loadSigningPair(scope) {
     const open = indexedDB.open('tinyfax-bench', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('keys');
     const db = await requestResult(open);
     try {
-        const stored = await requestResult(db.transaction('keys').objectStore('keys').get('signer'));
+        const stored = await requestResult(db.transaction('keys').objectStore('keys').get(scope));
         if (stored) return stored;
         const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
         const tx = db.transaction('keys', 'readwrite');
@@ -20,7 +20,7 @@ async function loadSigningPair() {
             tx.oncomplete = resolve;
             tx.onabort = () => reject(tx.error);
         });
-        tx.objectStore('keys').add(pair, 'signer');
+        tx.objectStore('keys').add(pair, scope);
         await committed;
         return pair;
     } finally {
@@ -28,16 +28,17 @@ async function loadSigningPair() {
     }
 }
 
-export function getSigningPair() {
-    return signingPair ??= loadSigningPair().catch(error => {
-        signingPair = undefined;
+export function getSigningPair(scope = 'signer') {
+    if (!signingPairs.has(scope)) signingPairs.set(scope, loadSigningPair(scope).catch(error => {
+        signingPairs.delete(scope);
         throw error;
-    });
+    }));
+    return signingPairs.get(scope);
 }
 
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 
-document.querySelector('#signer').addEventListener('click', async () => {
+document.querySelector('#signer')?.addEventListener('click', async () => {
     try {
         const pair = await getSigningPair();
         document.querySelector("#signing-key").textContent = hex(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));

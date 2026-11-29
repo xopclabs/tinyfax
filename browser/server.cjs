@@ -25,5 +25,5 @@ createServer((request, response) => {
         'Content-Type': type,
         'Cache-Control': 'no-store',
         'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src wss://mqtt.flespi.io; form-action 'none'; frame-ancestors 'none'",
-    }).end(readFileSync(path));
+    }).end(request.url === '/' ? readFileSync(path, 'utf8').replace('<html lang="en">', '<html lang="en" data-bench>') : readFileSync(path));
 }).listen(8080, '127.0.0.1', () => console.log('http://127.0.0.1:8080'));

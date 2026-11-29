@@ -17,7 +17,7 @@ async function broker() {
         retained.set(`${base}/encryption/${id}`, { id: '07'.repeat(16), key: raw.toString('hex') });
         receivers.set(id, { name, key: key.privateKey });
     }
-    retained.set(`${base}/members`, { members: [...receivers].map(([id, { name }]) => ({ id, name })) });
+    retained.set(`${base}/members`, { members: [{ id: '01' + '00'.repeat(15), name: 'Alice' }, ...[...receivers].map(([id, { name }]) => ({ id, name }))] });
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await new Promise(resolve => server.once('listening', resolve));
     const published = [];
@@ -112,7 +112,7 @@ async function run() {
         }
         assert.equal(await evaluate('window.tinyfaxTestBroker'), true);
         assert.equal(await evaluate('document.querySelector("header").innerText'), 'tinyfax');
-        assert.equal(await evaluate(`document.querySelector('header [role=img]').checkVisibility()`), true);
+        assert.equal(await evaluate(`document.querySelector('header [role=img]') === null`), true);
         assert.equal(await evaluate('document.body.innerText.includes("Sender token")'), false);
         await evaluate('document.querySelector("[aria-label=Settings]").click()');
         await new Promise(resolve => setTimeout(resolve, 100));
@@ -124,13 +124,15 @@ async function run() {
         await waitFor(`document.querySelector('#recipient').textContent.includes('Lin')`);
         await evaluate(`document.querySelector('#settings a').click()`);
         await waitFor(`document.querySelector('main').checkVisibility()`);
-        assert.match(await evaluate(`document.querySelector('#recipient').innerText`), /Ada\s+↗ – sent\s+↙ – received/);
+        assert.match(await evaluate(`document.querySelector('#recipient').innerText`), /Ada/);
+        assert.doesNotMatch(await evaluate(`document.querySelector('#recipient').innerText`), /sent|received/);
         assert.doesNotMatch(await evaluate(`document.querySelector('#people').innerText`), /2 members|Printer status/);
-        assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#recipient [aria-label^="Printer"]'), icon => getComputedStyle(icon).color)`), ['rgb(20, 124, 82)', 'rgb(255, 255, 255)']);
+        assert.equal(await evaluate(`document.querySelectorAll('#recipient [aria-label^="Printer"]').length`), 0);
+        assert.equal(await evaluate(`document.querySelector('#recipient button:disabled').innerText.includes('Alice (you)')`), true);
         const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
         const targets = () => evaluate(`Array.from(document.querySelectorAll('#targets > span'), chip => chip.firstChild.textContent)`);
         await click('#recipient button:first-child');
-        await click('#recipient button:last-child');
+        await click('#recipient button:nth-child(2)');
         assert.equal(await evaluate(`getComputedStyle(document.querySelector('#recipient button[aria-pressed=true]')).backgroundColor`), 'rgb(233, 246, 239)');
         assert.doesNotMatch(await evaluate(`document.querySelector('#recipient').innerText`), /✓/);
         assert.equal(await evaluate(`document.querySelector('#targets').checkVisibility() && document.querySelector('#targets').getBoundingClientRect().width > 0`), false);
@@ -154,7 +156,7 @@ async function run() {
         await click('#cancel-multi');
         assert.equal(await evaluate(`document.querySelector('#open-paper').checkVisibility()`), false);
         await touch('#recipient button:first-child', 650);
-        await touch('#recipient button:last-child');
+        await touch('#recipient button:nth-child(2)');
         await waitFor(`document.body.innerText.includes('Compose for 2')`);
         await click('#open-paper');
         assert.deepEqual(await targets(), ['Ada', 'Lin']);
@@ -258,8 +260,8 @@ async function run() {
         const before = await preview();
         assert.deepEqual([...new Set(before.pixels)].sort((a, b) => a - b), [0, 255]);
         await click('#send-compose');
-        await waitFor(`document.querySelector('#compose-status').textContent.includes('Could not confirm: Lin')`);
-        assert.match(await evaluate(`document.querySelector('#compose-status').textContent`), /Broker acknowledged: Ada/);
+        await waitFor(`document.querySelector('#compose-status').textContent.includes('Could not confirm sending to Lin')`);
+        assert.equal(await evaluate(`document.querySelector('#compose-status').textContent`), 'Could not confirm sending to Lin.');
         assert.deepEqual(await preview(), before);
         assert.equal(published.length, 2);
         const received = new Set();
