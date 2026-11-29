@@ -19,7 +19,7 @@ async function run() {
     const raw = Buffer.from(await crypto.subtle.exportKey('raw', key.publicKey)).toString('hex');
     const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', js: 'text/javascript' };
     const requests = [], jobs = [], enrollment = [];
-    let approve = false;
+    let approve = false, revoked = false;
     const http = createServer((req, response) => {
         requests.push(req.url);
         const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -40,7 +40,7 @@ async function run() {
                 for (const { topic } of p.subscriptions) {
                     if (topic === `${root}/members`) record(topic, { members: [{ id: member, name: 'Carol' }] });
                     if (topic === `${root}/encryption/+`) record(`${root}/encryption/${member}`, { id: '02'.repeat(16), key: raw });
-                    if (topic === `${root}/signing/${member}` && approve && enrollment.length) record(topic, { keys: [enrollment.at(-1)] });
+                    if (topic === `${root}/signing/${member}` && approve && enrollment.length) record(topic, { keys: revoked ? [] : [enrollment.at(-1)] });
                 }
             }
             if (p.cmd !== 'publish') return;
@@ -120,6 +120,11 @@ async function run() {
         await fresh.goto(`${url}#${code}`);
         await fresh.locator('#workspace').waitFor();
         assert.equal(new URL(fresh.url()).hash, '#compose');
+        assert.equal(enrollment.length, 3);
+        revoked = true;
+        await fresh.reload();
+        await fresh.getByText(/This browser is no longer approved/).waitFor();
+        assert.equal(await fresh.locator('#workspace').isVisible(), false);
         assert.equal(enrollment.length, 3);
         for (const file of expectedFiles) assert(requests.includes(file === 'index.html' ? prefix : prefix + file), file);
         console.log('PASS static project path, hosted Settings, enrollment retry and restore, desktop and narrow self-send');

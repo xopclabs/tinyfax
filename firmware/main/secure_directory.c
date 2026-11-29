@@ -1,4 +1,5 @@
 #include "secure_directory.h"
+#include "bench_identity.h"
 #include "secure_job.h"
 #include "secure_receiver.h"
 
@@ -13,15 +14,13 @@
 #include "mqtt5_client.h"
 
 #define TF_DIRECTORY "tinyfax-test/secure-v1"
-#define TF_ALICE "01000000000000000000000000000000"
-#define TF_BOB "02000000000000000000000000000000"
 #define RECORD_MAX 960
 #define KEY_MAX 4
 
 static const char *tag = "secure_directory";
 static const char *members = TF_DIRECTORY "/members";
-static const char *signing = TF_DIRECTORY "/signing/" TF_ALICE;
-static const char *job_topic = TF_DIRECTORY "/inbox/" TF_BOB "/from/" TF_ALICE;
+static const char *signing = TF_DIRECTORY "/signing/" TF_BENCH_SENDER_HEX;
+static const char *job_topic = TF_DIRECTORY "/inbox/" TF_BENCH_RECIPIENT_HEX "/from/" TF_BENCH_SENDER_HEX;
 static SemaphoreHandle_t lock;
 static uint16_t lookup_id;
 static bool have_members, have_keys, member_allowed;
@@ -103,7 +102,7 @@ static void update_record(esp_mqtt_event_handle_t e, bool membership)
             const cJSON *id = cJSON_IsObject(item) ? cJSON_GetObjectItemCaseSensitive(item, "id") : item;
             uint8_t decoded[16];
             if (!read_hex(id, decoded, sizeof(decoded))) { valid = false; break; }
-            if (!strcmp(id->valuestring, TF_ALICE)) member_allowed = true;
+            if (!strcmp(id->valuestring, TF_BENCH_SENDER_HEX)) member_allowed = true;
         }
         have_members = valid;
     } else {

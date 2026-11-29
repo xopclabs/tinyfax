@@ -1,0 +1,40 @@
+<section id="settings" class="local-settings" aria-labelledby="local-title"><div class="settings-inner">
+<h1 id="local-title">Printer setup</h1>
+<p id="setup-state" class="setup-step">Checking the printer…</p>
+<form id="unlock" method="post" class="settings-card" hidden>
+<label>Printer PIN <input id="pin" type="password" inputmode="numeric" required></label>
+<button class="local-primary">Unlock</button>
+</form>
+<form id="wifi" method="post" class="settings-card" hidden>
+<h2>Connect to Wi-Fi</h2>
+<label>Network name <input id="ssid" maxlength="32" required></label>
+<label>Wi-Fi password <input id="password" type="password" maxlength="64"></label>
+<button class="local-primary">Connect</button><button id="cancel-wifi" type="button" hidden>Cancel</button>
+</form>
+<form id="choose-pin" method="post" class="settings-card" hidden>
+<h2 id="pin-title">Choose a Printer PIN</h2>
+<p>Use this PIN to unlock the printer on your home network.</p>
+<label>New PIN <input id="new-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required></label>
+<button class="local-primary">Save PIN</button><button id="cancel-pin" type="button" hidden>Cancel</button>
+</form>
+<div id="waiting" class="settings-card" hidden>
+<h2>Getting ready to enroll</h2>
+<p>Your PIN is saved. Waiting for the printer to reach the messaging service.</p>
+</div>
+<div id="handoff" class="settings-card" hidden>
+<h2>Enroll this browser</h2>
+<a id="link" class="local-primary" rel="noreferrer" target="_blank">Open Tinyfax</a>
+<p class="handoff-help">If the hotspot has no internet, copy the link first, then open it on your normal Wi-Fi.</p>
+<div class="local-actions"><button type="button" data-copy="link">Copy link</button><button type="button" data-copy="code">Copy code</button></div>
+<div id="copy-fallback" hidden><label>Copy this value <input id="copy-value" readonly></label></div>
+<button id="back-settings" type="button" hidden>Back to Settings</button>
+</div>
+<div id="manage" class="settings-card" hidden>
+<h2>Browsers</h2>
+<ul id="keys"></ul>
+<div class="local-actions"><button id="enroll" class="local-primary">Enroll new browser</button><a id="hosted" rel="noreferrer">Open Tinyfax</a></div>
+<h2>Printer</h2>
+<div class="local-actions"><button id="edit-wifi">Change Wi-Fi</button><button id="edit-pin">Change PIN</button></div>
+</div>
+<output id="settings-status" aria-live="polite"></output><button id="resume-setup" hidden>Resume setup</button>
+</div></section>

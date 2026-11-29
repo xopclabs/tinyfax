@@ -13,12 +13,18 @@
 #include "esp_wifi.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
+#include "mdns.h"
 #include "mqtt_client.h"
 #include "mqtt5_client.h"
 #include "nvs_flash.h"
 #include "secure_receiver.h"
 #include "secure_directory.h"
 #include "secure_job.h"
+#include "member_config.h"
+#include "member_mqtt.h"
+#include "member_enrollment.h"
+#include "member_settings.h"
+#include "setup_qr.h"
 
 static const char *tag = "tinyfax";
 static const char *inbox = "tinyfax-test/inbox/bob/from/alice";
@@ -29,6 +35,11 @@ static const EventBits_t has_ip = BIT0;
 static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     esp_mqtt_event_handle_t event = data;
+    if (tf_member.id[0]) {
+        tf_member_mqtt_event(event);
+        tf_enrollment_event(event);
+        return;
+    }
     switch (id) {
     case MQTT_EVENT_CONNECTED:
         ESP_LOGI(tag, "MQTT connected");
@@ -108,12 +119,12 @@ static void load_settings(struct settings *settings)
     usb_serial_jtag_driver_config_t usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     ESP_LOGI(tag, "USB provisioning ready");
-    char line[1400];
+    static char line[2400];
     size_t used = 0;
     for (;;) {
         char byte;
-        if (usb_serial_jtag_read_bytes(&byte, 1, saved ? pdMS_TO_TICKS(5000) : portMAX_DELAY) != 1) {
-            if (saved) {
+        if (usb_serial_jtag_read_bytes(&byte, 1, (saved || tf_member.id[0]) ? pdMS_TO_TICKS(5000) : portMAX_DELAY) != 1) {
+            if (saved || tf_member.id[0]) {
                 nvs_close(store);
                 return;
             }
@@ -131,11 +142,18 @@ static void load_settings(struct settings *settings)
         line[used] = 0;
         cJSON *json = used < sizeof(line) - 1 ? cJSON_ParseWithOpts(line, NULL, true) : NULL;
         used = 0;
+        if (cJSON_GetObjectItemCaseSensitive(json, "member")) {
+            bool provisioned = tf_member_provision(json);
+            cJSON_Delete(json);
+            explicit_bzero(line, sizeof(line));
+            ESP_LOGI(tag, "%s", provisioned ? "Member identity saved" : "Member identity rejected");
+            continue;
+        }
         struct settings next = {0};
         bool ok = read_field(json, "ssid", next.ssid, sizeof(next.ssid)) &&
                   read_field(json, "password", next.password, sizeof(next.password)) &&
-                  read_field(json, "token", next.token, sizeof(next.token)) &&
-                  next.ssid[0] && next.token[0];
+                  (tf_member.id[0] || read_field(json, "token", next.token, sizeof(next.token))) &&
+                  next.ssid[0] && (tf_member.id[0] || next.token[0]);
         cJSON_Delete(json);
         memset(line, 0, sizeof(line));
         if (!ok) {
@@ -153,23 +171,39 @@ static void load_settings(struct settings *settings)
 
 static void network_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED && tf_member.id[0]) tf_settings_joined();
     if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        ESP_LOGI(tag, "Wi-Fi connected");
+        const ip_event_got_ip_t *ip = data;
+        ESP_LOGI(tag, "Wi-Fi connected; Settings: http://" IPSTR "/", IP2STR(&ip->ip_info.ip));
         xEventGroupSetBits(network, has_ip);
     }
+}
+
+static bool preview_command(char command)
+{
+#ifdef TINYFAX_USB_PREVIEW
+    if (command == 'Q') {
+        if (tf_member.id[0] && tf_settings_setup_available()) tf_setup_qr_preview();
+        else tf_preview_no_setup();
+        return true;
+    }
+#endif
+    return false;
 }
 
 void app_main(void)
 {
     ESP_LOGI(tag, "USB console ready");
     ESP_ERROR_CHECK(nvs_flash_init());
+    tf_member_load();
     struct settings settings = {0};
     load_settings(&settings);
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
+    if (tf_member.id[0]) esp_netif_create_default_wifi_ap();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -180,15 +214,42 @@ void app_main(void)
     wifi_config_t config = {0};
     memcpy(config.sta.ssid, settings.ssid, strlen(settings.ssid));
     memcpy(config.sta.password, settings.password, strlen(settings.password));
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    if (tf_member.id[0]) {
+        ESP_ERROR_CHECK(tf_member_mqtt_init() && tf_enrollment_init() ? ESP_OK : ESP_FAIL);
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+        wifi_config_t hotspot = {0};
+        char hostname[TF_LOCAL_NAME_SIZE];
+        tf_member_local_name(hostname);
+        memcpy(hotspot.ap.ssid, hostname, strlen(hostname));
+        memcpy(hotspot.ap.password, tf_member.hotspot_password, strlen(tf_member.hotspot_password));
+        hotspot.ap.authmode = WIFI_AUTH_WPA2_PSK;
+        hotspot.ap.max_connection = 4;
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &hotspot));
+        ESP_LOGI(tag, "Setup hotspot: %s, Settings: http://192.168.4.1/", hotspot.ap.ssid);
+    } else ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
     ESP_ERROR_CHECK(esp_wifi_start());
-    xEventGroupWaitBits(network, has_ip, pdFALSE, pdTRUE, portMAX_DELAY);
+    if (tf_member.id[0]) {
+        ESP_ERROR_CHECK(tf_settings_start() ? ESP_OK : ESP_FAIL);
+        char hostname[TF_LOCAL_NAME_SIZE];
+        tf_member_local_name(hostname);
+        if (mdns_init() != ESP_OK || mdns_hostname_set(hostname) != ESP_OK ||
+            mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0) != ESP_OK) {
+            ESP_LOGW(tag, "Could not advertise local Tinyfax hostname");
+        } else ESP_LOGI(tag, "Local Tinyfax app: http://%s.local/", hostname);
+    }
+    while (!(xEventGroupWaitBits(network, has_ip, pdFALSE, pdTRUE, pdMS_TO_TICKS(250)) & has_ip)) {
+        if (tf_member.id[0]) tf_settings_tick();
+        char command;
+        if (usb_serial_jtag_read_bytes(&command, 1, 0) == 1) preview_command(command);
+    }
 
     esp_sntp_config_t ntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     ESP_ERROR_CHECK(esp_netif_sntp_init(&ntp));
-    while (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(10000)) != ESP_OK) {
-        ESP_LOGW(tag, "Waiting for clock sync before MQTT/TLS");
+    while (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(250)) != ESP_OK) {
+        if (tf_member.id[0]) tf_settings_tick();
+        char command;
+        if (usb_serial_jtag_read_bytes(&command, 1, 0) == 1) preview_command(command);
     }
 
     uint8_t mac[6];
@@ -196,11 +257,12 @@ void app_main(void)
     char client_id[48];
     snprintf(client_id, sizeof(client_id), "tinyfax-rx-%02x%02x%02x%02x%02x%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    if (tf_member.id[0]) snprintf(client_id, sizeof(client_id), "tinyfax-member-%s", tf_member.id);
     const esp_mqtt_client_config_t mqtt = {
         .broker.address.uri = "mqtts://mqtt.flespi.io:8883",
         .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
         .credentials.client_id = client_id,
-        .credentials.username = settings.token,
+        .credentials.username = tf_member.id[0] ? tf_member.device_token : settings.token,
         .session.protocol_ver = MQTT_PROTOCOL_V_5,
         .session.disable_clean_session = true,
         .session.keepalive = 10,
@@ -217,14 +279,20 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_mqtt5_client_set_connect_property(client, &session));
     ESP_ERROR_CHECK(esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, mqtt_event, NULL));
     tf_receiver_start();
-    tf_directory_init();
+    if (!tf_member.id[0]) tf_directory_init();
     ESP_ERROR_CHECK(esp_mqtt_client_start(client));
 
     // The bench console can interrupt Wi-Fi while the board stays powered.
     for (;;) {
         char command;
-        tf_directory_tick();
+        if (tf_member.id[0]) {
+            tf_member_mqtt_tick();
+            tf_enrollment_tick();
+            tf_settings_tick();
+        }
+        else tf_directory_tick();
         if (usb_serial_jtag_read_bytes(&command, 1, pdMS_TO_TICKS(100)) != 1) continue;
+        if (preview_command(command)) continue;
         if (command == '~') {
             esp_restart();
         } else if (command == '!') {

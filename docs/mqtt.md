@@ -24,31 +24,30 @@ A candidate namespace, useful when assessing provider ACL capabilities:
 ```text
 tinyfax/v1/members                         admin → all, retained
 
-tinyfax/v1/keys/encryption/<member>       owner device → all, retained
-tinyfax/v1/keys/signing/<member>/<key-id> owner device → all, retained
+tinyfax/v1/encryption/<member>            owner device → all, retained
+tinyfax/v1/signing/<member>               owner device → all, retained approval record
 
-tinyfax/v1/inbox/<recipient>/from/<sender> sender web → recipient device
+tinyfax/v1/to/<recipient>                 sender web → recipient device
 tinyfax/v1/receipts/<sender>/<message-id> recipient device → sender web
 
-tinyfax/v1/enroll/<member>/request        member web → member device
-tinyfax/v1/enroll/<member>/response       member device → member web
+tinyfax/v1/enroll/<member>                member web → member device
 
 tinyfax/v1/presence/<member>              member device → all, retained
 tinyfax/v1/control/<member>               administrator → member device
 ```
 
-A production schema must specify unique enrollment request correlation, replay protection, receipt routing, subscriptions, retained-key deletion and payload versioning. Do not ship these examples as they stand.
+The sender confirms enrollment against the member's retained approval record. Receipt, presence, and control topics remain examples.
 
 ## Authorization model
 
 Broker permissions should default to deny and be bound to authenticated principal identities, not user-supplied JSON names. In particular:
 
-- A browser authenticated as Bob can publish Bob-attributed jobs to permitted recipients, and request enrollment for Bob; it cannot approve its own signing keys or publish as Alice.
+- A member's browser credential can publish jobs to any member inbox and request enrollment only for its own member. It cannot publish authoritative signing-key approvals. The recipient verifies the claimed sender from the signed envelope, not the inbox topic.
 - Bob's printer can subscribe to Bob's incoming jobs and enrollment requests, and can publish Bob's authorized signing-key records and public encryption key; it cannot modify Alice's key records.
 - Only an administrator identity can add or remove network members or issue privileged cross-device controls.
 - Recipients must verify application signatures using [approved keys](identity.md); broker authentication alone is not a cryptographic proof of authorship.
 
-For example, an ACL may permit `tinyfax/v1/inbox/+/from/bob` for Bob's web identity. Whether the provider supports username substitution, pattern matching in authorization rules, restrictions on retained-message deletion and scoped subscriptions must be verified against its actual ACL implementation. MQTT subscription wildcards are not automatically an authorization policy.
+Inbox permissions apply to message delivery, live and queued. A successful subscription acknowledgment does not establish that the subscribing client can receive the topic's messages.
 
 ## Broker selection
 

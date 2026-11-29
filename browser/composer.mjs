@@ -5,6 +5,7 @@ import { getSigningPair, requestResult } from './sender.js';
 const get = id => document.getElementById(id);
 const bench = { root: 'tinyfax-test/secure-v1', member: '01' + '00'.repeat(15), signer: '03' + '00'.repeat(15) };
 let identity = bench;
+let approvalCheckFailed = false;
 let memberDirectory;
 const signingScope = () => identity === bench ? 'signer' : `${identity.root}/${identity.member}`;
 const toHex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -354,6 +355,7 @@ get('enrollment-form').addEventListener('submit', event => {
 });
 
 get('retry-enrollment').addEventListener('click', () => {
+    if (approvalCheckFailed) { location.reload(); return; }
     if (identity !== bench && !identity.approved) void attemptEnrollment();
 });
 get('save-sender')?.addEventListener('click', () => {
@@ -416,6 +418,15 @@ get('send-compose').addEventListener('click', async () => {
     canSend();
 });
 
+async function checkSavedApproval(saved) {
+    const pair = await getSigningPair(`${saved.root}/${saved.member}`);
+    const key = toHex(await crypto.subtle.exportKey('raw', pair.publicKey));
+    const topic = `${saved.root}/signing/${saved.member}`;
+    const record = await withBroker(saved.secret, async client => (await retained(client, [topic], true)).get(topic));
+    if (!Array.isArray(record?.keys)) throw new Error('Could not check this browser’s approval. Try again when connected.');
+    return record.keys.some(entry => entry?.id === saved.signer && entry.key === key);
+}
+
 async function restoreIdentity() {
     const fragment = location.hash;
     let handoff;
@@ -426,11 +437,27 @@ async function restoreIdentity() {
     }
     const saved = await useCredential(undefined, 'member-identity');
     if (handoff || saved) {
-        identity = handoff ?? saved;
-        if (handoff && saved?.approved && handoff.root === saved.root && handoff.member === saved.member) {
-            identity = { ...saved, secret: handoff.secret };
+        const sameMember = handoff && saved?.root === handoff.root && saved.member === handoff.member;
+        const candidate = sameMember ? { ...saved, secret: handoff.secret } : handoff ?? saved;
+        identity = { ...candidate, approved: false };
+        route();
+        let revoked = false;
+        if (candidate.approved) {
+            get('enrollment-status').textContent = 'Checking browser approval…';
+            try {
+                identity.approved = await checkSavedApproval(candidate);
+                revoked = !identity.approved;
+            } catch {
+                if (!handoff) {
+                    approvalCheckFailed = true;
+                    get('enrollment-status').textContent = 'Could not check this browser’s approval. Check your connection and try again.';
+                    get('retry-enrollment').textContent = 'Try again';
+                    get('retry-enrollment').hidden = false;
+                    return;
+                }
+            }
         }
-        if (handoff) await useCredential(identity, 'member-identity');
+        if (handoff || revoked) await useCredential(identity, 'member-identity');
         if (identity.approved) {
             if (location.hash === '#enroll') history.replaceState(null, '', '#compose');
             get('settings-status').textContent = 'Browser enrolled.';
@@ -438,7 +465,9 @@ async function restoreIdentity() {
         } else if (handoff) await attemptEnrollment();
         else {
             get('retry-enrollment').hidden = false;
-            get('enrollment-status').textContent = 'Open enrollment on your printer, then retry here.';
+            get('enrollment-status').textContent = revoked
+                ? 'This browser is no longer approved. Open enrollment on your printer, then retry here.'
+                : 'Open enrollment on your printer, then retry here.';
         }
         route();
         return;

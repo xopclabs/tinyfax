@@ -14,6 +14,22 @@ CLI = Path(__file__).with_name('usb_job_preview.py')
 
 
 class PreviewTest(unittest.TestCase):
+    def test_setup_raster_is_not_a_job(self):
+        job = '05' * 16
+        pixels = b'\xaa'
+        digest = hashlib.sha256(pixels).hexdigest()
+        def raster(kind):
+            return f'TFUSB1 {job} {kind} 8 1 1 {digest}\nTFUSB1 {job} DATA 0 qg==\nTFUSB1 {job} END\n'
+        stream = f'TFUSB1 {job} HOTSPOT VGlueWZheA== c2V0dXBwYXNz\n' + raster('SETUP') + raster('SETUP_URL')
+        result = subprocess.run([sys.executable, str(CLI), '--stdin'], input=stream, text=True,
+                                capture_output=True, check=True, timeout=5)
+        self.assertIn('Wi-Fi setup', result.stdout)
+        self.assertIn('SSID: Tinyfax', result.stdout)
+        self.assertIn('Password: setuppass', result.stdout)
+        self.assertIn('http://192.168.4.1/', result.stdout)
+        self.assertEqual(result.stdout.count('PNG:'), 2)
+        self.assertNotIn('Job accepted', result.stdout)
+
     def test_ciphertext_preview_and_full_output(self):
         job = '03' * 16
         data = bytes(range(120))

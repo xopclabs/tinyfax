@@ -3,9 +3,9 @@
 
 ## Access paths
 
-Every ESP32 exposes a local configuration interface. After DHCP assigns a home-LAN address, the ESP32 can advertise an mDNS name such as `tinyfax-bob.local`. mDNS does not require custom router DNS or a static DHCP reservation, but some clients and guest Wi-Fi networks do not resolve it. The independent fallback is a password-protected ESP32 SoftAP, with a known private setup address such as `192.168.4.1`.
+Every ESP32 exposes a local configuration interface. On the home network, the ESP32 advertises its setup hotspot name with `.local` appended, such as `tinyfax-12345678.local`. The name comes from the printer identity, not the owner's display name. mDNS does not require custom router DNS or a static DHCP reservation, but some clients and guest Wi-Fi networks do not resolve it. The independent fallback is a password-protected ESP32 SoftAP, with a known private setup address such as `192.168.4.1`.
 
-A separate device-specific setup credential controls access to the AP, and sensitive management actions must require appropriate local authorization. Do not use the printer's privileged MQTT credential as the AP password. On the home LAN, protect management endpoints from casual access and browser-origin attacks; being on the same Wi-Fi is not proof of ownership.
+The printers share a setup hotspot password supplied by the administrator. The hotspot provides full Settings access without a PIN. The owner chooses the Settings PIN on first setup and can replace it from the hotspot. Home-network Settings requires that PIN. The hotspot password is separate from MQTT credentials.
 
 ## AP lifecycle
 
@@ -16,13 +16,10 @@ On ESP32 boot:
     start setup AP
     attempt saved Wi-Fi connection (STA)
 
-Home Wi-Fi connected and no setup client:
-    after roughly five minutes, stop setup AP
-
-At least one associated setup client:
-    keep AP available; cancel pending shutdown
-    after last disconnect, allow a short grace period
-    if a client reconnects, cancel shutdown again
+Configured printer with working Wi-Fi:
+    allow one minute to join setup AP
+    if a client joins in time, allow a bounded setup session
+    otherwise stop setup AP
 
 Saved Wi-Fi absent or connection repeatedly fails:
     keep setup AP enabled for Wi-Fi recovery
@@ -32,7 +29,7 @@ Wi-Fi connected, MQTT unavailable:
     local management remains accessible over LAN/AP
 ```
 
-ESP-IDF Wi-Fi events report SoftAP station connections and disconnections. Association alone does not imply the setup form is actively being used; the implementation should handle phones automatically switching away from Wi-Fi without internet, abandoned sessions and idle timeouts. The timeouts above are behavioral examples, not locked constants.
+The join deadline is measured at Wi-Fi association, not when the Settings page loads. A joined setup session ends after ten minutes. A device without working home Wi-Fi keeps the hotspot available for recovery.
 
 Entering AP recovery does not reset identity or erase saved Wi-Fi credentials. A new SSID/password should be tested before discarding a working configuration. If the home network changes completely, the AP still provides access.
 
@@ -43,7 +40,7 @@ The local interface covers:
 | Control | Behavior |
 | --- | --- |
 | Wi-Fi | View connection status, select/change SSID and password, recover after router changes |
-| New browser | Mint a single-use enrollment link and show it as a URL and optionally a printed QR |
+| New browser | Open a window for one new browser and show the hosted enrollment link (see [enrollment](enrollment.md)) |
 | Browsers | List approved signing-key identities and revoke them |
 | Browser recovery | Enroll a replacement browser even when all prior browser data is lost |
 | Incoming policy | Maintain an owner-controlled blocklist of senders |
@@ -52,7 +49,7 @@ The local interface covers:
 
 Blocklisting is decided by the recipient printer. A properly signed message from a blocked member is not printed. The sender's broker credentials do not override this local decision. Whether the sender receives a rejection receipt is an application-level policy not yet specified.
 
-Print a setup or enrollment QR only when requested or during initial configuration. Normal boots should not waste thermal paper. A permanent recovery card can carry the AP SSID/password and setup address; enrollment QR links must instead be temporary and single-use.
+A printer may print a hotspot join QR during initial configuration. Normal boots should not waste paper. Keep the browser credential handoff on the Settings page rather than on a printout.
 
 ## Power-cycle recovery
 

@@ -1,4 +1,5 @@
 #include "secure_receiver.h"
+#include "bench_identity.h"
 #include "secure_job.h"
 
 #include <stdbool.h>
@@ -22,9 +23,9 @@
 #define REPLAY_CAP 32
 
 static const char *tag = "secure_job";
-static const uint8_t recipient[16] = {2};
-static const uint8_t sender[16] = {1};
-static const uint8_t recipient_key[16] = {4};
+static const uint8_t recipient[16] = {TF_BENCH_RECIPIENT};
+static const uint8_t sender[16] = {TF_BENCH_SENDER};
+static const uint8_t recipient_key[16] = {TF_BENCH_RECIPIENT_KEY};
 static const uint8_t signer[16] = {3};
 static nvs_handle_t storage;
 static SemaphoreHandle_t lock;
@@ -184,32 +185,57 @@ static void preview_ciphertext(const uint8_t *data, size_t length)
     }
 }
 
-static void preview_image(const struct tf_job *job, const char *id, const char *hash)
+void tf_preview_no_setup(void)
+{
+    preview_write("\nTFUSB1 00000000000000000000000000000000 NO_SETUP\n");
+}
+
+bool tf_preview_hotspot(const uint8_t id[16], const char *ssid, const char *password)
+{
+    char job[33], line[240];
+    unsigned char a[45], b[89];
+    size_t written;
+    bool ok = !mbedtls_base64_encode(a, sizeof(a), &written, (const uint8_t *)ssid, strlen(ssid)) &&
+              !mbedtls_base64_encode(b, sizeof(b), &written, (const uint8_t *)password, strlen(password));
+    if (ok) {
+        hex_encode(id, 16, job);
+        snprintf(line, sizeof(line), "\nTFUSB1 %s HOTSPOT %s %s\n", job, (char *)a, (char *)b);
+        ok = preview_write(line);
+    }
+    explicit_bzero(b, sizeof(b));
+    explicit_bzero(line, sizeof(line));
+    return ok;
+}
+
+void tf_preview_raster(const uint8_t id[16], const char *kind, unsigned width, unsigned height,
+                       const uint8_t *pixels, size_t count, const uint8_t hash[32])
 {
     // Each write must fit the 256-byte USB driver transmit buffer.
     enum { chunk_size = 144 };
-    char line[256];
-    const uint8_t *raster = job->preview_raster;
-    size_t count = job->preview_length - 4;
+    char line[256], job_hex[33], hash_hex[65];
+    hex_encode(id, 16, job_hex);
+    hex_encode(hash, 32, hash_hex);
     int64_t deadline = esp_timer_get_time() + 2000000;
-    snprintf(line, sizeof(line), "\nTFUSB1 %s START %u %u %zu %s\n", id,
-             (unsigned)(raster[0] * 256 + raster[1]), (unsigned)(raster[2] * 256 + raster[3]), count, hash);
+    snprintf(line, sizeof(line), "\nTFUSB1 %s %s %u %u %zu %s\n", job_hex,
+             kind, width, height, count, hash_hex);
     if (!preview_write(line)) return;
     for (size_t offset = 0; offset < count; offset += chunk_size) {
         unsigned char encoded[chunk_size / 3 * 4 + 1];
         size_t size = count - offset, written;
         if (size > chunk_size) size = chunk_size;
         if (esp_timer_get_time() >= deadline ||
-            mbedtls_base64_encode(encoded, sizeof(encoded), &written, raster + 4 + offset, size)) return;
-        snprintf(line, sizeof(line), "\nTFUSB1 %s DATA %zu %s\n", id, offset / chunk_size, (char *)encoded);
+            mbedtls_base64_encode(encoded, sizeof(encoded), &written, pixels + offset, size)) return;
+        snprintf(line, sizeof(line), "\nTFUSB1 %s DATA %zu %s\n", job_hex, offset / chunk_size, (char *)encoded);
         if (!preview_write(line)) return;
     }
-    snprintf(line, sizeof(line), "\nTFUSB1 %s END\n", id);
+    snprintf(line, sizeof(line), "\nTFUSB1 %s END\n", job_hex);
     preview_write(line);
 }
 #endif
 
-static void receive_job(const uint8_t *data, size_t len, const uint8_t *key_id, const uint8_t *key)
+static void receive_job(const uint8_t *data, size_t len, const uint8_t *expected_recipient,
+                        const uint8_t *expected_recipient_key, const uint8_t *expected_sender,
+                        const uint8_t *key_id, const uint8_t *key)
 {
     struct tf_job job = {0};
     uint32_t now = time(NULL);
@@ -224,8 +250,8 @@ static void receive_job(const uint8_t *data, size_t len, const uint8_t *key_id, 
     tf_preview_stage(wire_id, "received");
     preview_ciphertext(data, len);
 #endif
-    const char *error = key ? tf_verify_job(data, len, now, recipient, recipient_key,
-                                           sender, key_id, key, private_key, &job) : "authorization";
+    const char *error = key ? tf_verify_job(data, len, now, expected_recipient, expected_recipient_key,
+                                           expected_sender, key_id, key, private_key, &job) : "authorization";
     if (!error) error = record_job(&job, now);
     if (error) {
         ESP_LOGW(tag, "Job rejected: %s", error);
@@ -239,7 +265,9 @@ static void receive_job(const uint8_t *data, size_t len, const uint8_t *key_id, 
         ESP_LOGI(tag, "Job accepted: id=%s raster_sha256=%s", id, hash);
 #ifdef TINYFAX_USB_PREVIEW
         tf_preview_stage(job.id, "accepted");
-        preview_image(&job, id, hash);
+        const uint8_t *raster = job.preview_raster;
+        if (raster) tf_preview_raster(job.id, "START", raster[0] * 256 + raster[1], raster[2] * 256 + raster[3],
+                                      raster + 4, job.preview_length - 4, job.raster_hash);
 #endif
     }
 #ifdef TINYFAX_USB_PREVIEW
@@ -253,13 +281,25 @@ static void receive_job(const uint8_t *data, size_t len, const uint8_t *key_id, 
 
 void tf_receiver_job(const uint8_t *data, size_t len)
 {
-    receive_job(data, len, NULL, NULL);
+    receive_job(data, len, recipient, recipient_key, sender, NULL, NULL);
 }
 
 void tf_receiver_authorized_job(const uint8_t *data, size_t len, const uint8_t key_id[16], const uint8_t key[65])
 {
     if (!directory_mode) return;
-    receive_job(data, len, key_id, key);
+    receive_job(data, len, recipient, recipient_key, sender, key_id, key);
+}
+
+const uint8_t *tf_receiver_public_key(void)
+{
+    return public_key;
+}
+
+void tf_receiver_member_job(const uint8_t *data, size_t len, const uint8_t recipient_id[16],
+                            const uint8_t recipient_key_id[16], const uint8_t sender_id[16],
+                            const uint8_t key_id[16], const uint8_t key[65])
+{
+    receive_job(data, len, recipient_id, recipient_key_id, sender_id, key_id, key);
 }
 
 void tf_receiver_console(char command)

@@ -3,6 +3,7 @@ import argparse
 import base64
 import binascii
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tty
 import zlib
@@ -19,6 +21,7 @@ import zlib
 MAX_PIXELS = 65531
 MAX_LINE = 512
 DEVICE_ROOT = Path('/dev/serial/by-id')
+DEVICE_ALIASES = Path(__file__).resolve().parents[1] / '.scratch' / 'usb-preview-devices.json'
 STAGES = {
     'received': 'Encrypted job received', 'signature': 'Signature verified',
     'decrypted': 'Job decrypted', 'raster': 'Raster validated', 'accepted': 'Job accepted',
@@ -54,7 +57,7 @@ def display_inline(path, job):
     report(f'{job}: Inline image unavailable. PNG: {path}')
 
 
-def listen(stream, folder, full_ciphertext=False):
+def listen(stream, folder, full_ciphertext=False, setup_done=None):
     transfer = None
     cipher = None
     oversized = False
@@ -120,16 +123,25 @@ def listen(stream, folder, full_ciphertext=False):
                 cipher = None
                 report(f'  Job rejected ({args[0]})', 'error')
                 transfer = None
-            elif action == 'START' and len(args) == 4:
+            elif action == 'NO_SETUP' and not args:
+                if setup_done:
+                    setup_done.set()
+            elif action == 'HOTSPOT' and len(args) == 2:
+                ssid, password = (base64.b64decode(value, validate=True).decode('ascii') for value in args)
+                if not (1 <= len(ssid) <= 32 and 8 <= len(password) <= 63 and ssid.isprintable() and password.isprintable()):
+                    raise ValueError
+                report('\n── Wi-Fi setup ──', 'heading')
+                report(f'SSID: {ssid}\nPassword: {password}')
+            elif action in ('START', 'SETUP', 'SETUP_URL') and len(args) == 4:
                 width, height, count = map(int, args[:3])
                 digest = args[3]
                 if not (0 < width <= 65535 and 0 < height <= 65535 and
                         0 < count <= MAX_PIXELS and count == ((width + 7) // 8) * height and
                         re.fullmatch(r'[0-9a-f]{64}', digest)):
                     raise ValueError
-                transfer = (job, width, height, count, digest, bytearray(), 0)
+                transfer = (job, action, width, height, count, digest, bytearray(), 0)
             elif transfer and transfer[0] == job:
-                _, width, height, count, digest, pixels, sequence = transfer
+                _, kind, width, height, count, digest, pixels, sequence = transfer
                 if action == 'DATA' and len(args) == 2 and int(args[0]) == sequence:
                     data = base64.b64decode(args[1], validate=True)
                     if not data or len(pixels) + len(data) > count:
@@ -140,9 +152,16 @@ def listen(stream, folder, full_ciphertext=False):
                     transfer = None
                     if len(pixels) != count or hashlib.sha256(pixels).hexdigest() != digest:
                         raise ValueError
-                    path = folder / f'{job}.png'
+                    suffix = {'START': '', 'SETUP': '-wifi', 'SETUP_URL': '-settings'}[kind]
+                    path = folder / f'{job}{suffix}.png'
                     path.write_bytes(png(width, height, pixels))
-                    display_inline(path, job)
+                    if kind == 'SETUP':
+                        report('Scan to join the printer hotspot.', 'step')
+                    elif kind == 'SETUP_URL':
+                        if setup_done:
+                            setup_done.set()
+                        report('While on the hotspot, scan to open Settings: http://192.168.4.1/', 'step')
+                    display_inline(path, {'SETUP': 'Join Wi-Fi', 'SETUP_URL': 'Open Settings'}.get(kind, job))
                 else:
                     raise ValueError
             else:
@@ -154,13 +173,41 @@ def listen(stream, folder, full_ciphertext=False):
         report('Interrupted raster transfer')
 
 
+def request_setup(fd, done):
+    for _ in range(4):
+        if done.is_set():
+            return
+        try:
+            os.write(fd, b'Q')
+        except OSError:
+            return
+        if done.wait(7):
+            return
+
+
 def main():
     parser = argparse.ArgumentParser(description='Show accepted Tinyfax jobs over USB')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--stdin', action='store_true', help='Read recorded serial lines from standard input')
     mode.add_argument('--device', help='Choose a device by its /dev/serial/by-id path')
+    parser.add_argument('name', nargs='?', help='Choose a device by its local alias, such as alice or bob')
     parser.add_argument('--full-ciphertext', action='store_true', help='Print all captured ciphertext bytes')
     args = parser.parse_args()
+    if args.name and (args.stdin or args.device):
+        parser.error('Choose either a name, --device, or --stdin')
+    if args.name:
+        try:
+            aliases = json.loads(DEVICE_ALIASES.read_text())
+        except (OSError, ValueError) as error:
+            parser.error(f'Could not read device aliases from {DEVICE_ALIASES}: {error}')
+        if not isinstance(aliases, dict):
+            parser.error('Device aliases must be a JSON object')
+        serial_id = aliases.get(args.name.lower())
+        if serial_id is None:
+            parser.error(f'Unknown device alias {args.name!r}. Available: {", ".join(sorted(aliases))}')
+        if not isinstance(serial_id, str) or not re.fullmatch(r'usb-Espressif_USB_JTAG_serial_debug_unit_[^/]+-if00', serial_id):
+            parser.error(f'Invalid USB serial ID for {args.name!r}')
+        args.device = str(DEVICE_ROOT / serial_id)
     with tempfile.TemporaryDirectory(prefix='tinyfax-preview-') as tmp:
         if args.stdin:
             listen(sys.stdin.buffer, Path(tmp), args.full_ciphertext)
@@ -168,7 +215,7 @@ def main():
         boards = sorted(DEVICE_ROOT.glob('usb-Espressif_USB_JTAG_serial_debug_unit_*-if00'))
         if args.device:
             device = Path(args.device)
-            if device not in boards:
+            if not args.name and device not in boards:
                 parser.error('Choose a connected ESP32 by its /dev/serial/by-id path')
         elif len(boards) == 1:
             device, = boards
@@ -176,10 +223,18 @@ def main():
             parser.error('Connect an ESP32 or choose one with --device' + ''.join(f'\n  {item}' for item in boards))
         while True:
             try:
-                with open(device, 'rb') as stream:
-                    tty.setraw(stream.fileno())
+                with os.fdopen(os.open(device, os.O_RDWR | os.O_NOCTTY), 'rb') as stream:
+                    fd = stream.fileno()
+                    tty.setraw(fd)
                     report(f'Listening on {device}')
-                    listen(stream, Path(tmp), args.full_ciphertext)
+                    done = threading.Event()
+                    requester = threading.Thread(target=request_setup, args=(fd, done), daemon=True)
+                    requester.start()
+                    try:
+                        listen(stream, Path(tmp), args.full_ciphertext, done)
+                    finally:
+                        done.set()
+                        requester.join()
             except OSError as error:
                 report(f'{device.name}: {error.strerror}')
             report(f'Waiting for {device.name}')

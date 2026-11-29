@@ -3,11 +3,11 @@
 
 ## Sending interface
 
-An enrolled browser restores its own MQTT authentication credential and signing key, connects to the managed broker over WSS, reads the member directory and public keys, and lets the user address a print to a member. It accepts text and images, prepares a thermal-print preview and publishes the encrypted, signed job. The recipient's ESP32 is responsible for printing; the sender's ESP32 is not involved.
+An enrolled browser restores its member's browser MQTT credential and its own signing key, connects to the managed broker over WSS, reads the member directory and public keys, and lets the user address a print to a member. It accepts text and images, prepares a thermal-print preview and publishes the encrypted, signed job. The recipient's ESP32 is responsible for printing; the sender's ESP32 is not involved.
 
 The public page is usable outside the home LAN. It does not require a separate account database or an application backend: its broker connection authenticates the user. A static host such as GitHub Pages is a candidate, not a selected deployment. If the static host is unavailable, a fresh browser cannot necessarily load the site; this does not by itself disconnect printers already using MQTT.
 
-The UI may show delivery status when application-level receipts exist, but the product does not display incoming private messages or maintain chat history on the phone. The source of truth for printer output is the device; recipient metadata and public keys come from the protected network directory.
+People includes the current member, who can send to their own printer. The sender names unconfirmed submissions without showing broker acknowledgments as delivery status. The product does not display incoming private messages or maintain chat history on the phone. The source of truth for printer output is the device; recipient metadata and public keys come from the protected network directory.
 
 ## Browser secrets and keys
 

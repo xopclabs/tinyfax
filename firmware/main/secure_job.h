@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -18,6 +19,10 @@ struct tf_job {
 };
 
 #ifdef TINYFAX_USB_PREVIEW
+void tf_preview_raster(const uint8_t id[16], const char *kind, unsigned width, unsigned height,
+                       const uint8_t *pixels, size_t length, const uint8_t hash[32]);
+void tf_preview_no_setup(void);
+bool tf_preview_hotspot(const uint8_t id[16], const char *ssid, const char *password);
 void tf_preview_stage(const uint8_t id[16], const char *stage);
 void tf_preview_key(const uint8_t id[16], const char *role, const uint8_t key_id[16]);
 void tf_preview_reject(const uint8_t id[16], const char *reason);

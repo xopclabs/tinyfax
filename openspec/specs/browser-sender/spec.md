@@ -8,11 +8,11 @@ Compose and securely send a monochrome print job from a static browser page with
 
 ### Requirement: Restore a manually provisioned sender
 
-The localhost sender SHALL restore the scoped broker credential and its own non-extractable signing key from the same browser profile. It SHALL list only directory members with usable public encryption keys.
+The sender SHALL restore the enrolled member identity, scoped broker credential and its own non-extractable signing key from the same browser profile. It SHALL update People as eligible directory records change.
 
 #### Scenario: Return to the sender
 
-- **WHEN** a manually provisioned browser reopens the page
+- **WHEN** an enrolled browser reopens the page
 - **THEN** it can select an eligible recipient and send without entering the credential again
 
 ### Requirement: Render a composed paper raster
@@ -54,7 +54,7 @@ Paper SHALL show a vertically scrollable strip with a fixed 384-pixel logical wi
 
 ### Requirement: Choose recipients in People
 
-The sender SHALL show eligible directory members. People SHALL show mock readiness through green and white icons, and dashes for sent and received counts. Selection SHALL use row highlights without checkmarks. Desktop SHALL show People beside Paper and allow independent toggles. Narrow screens SHALL open Paper on a tap or start multi-selection on a long press, with a separate action to open Paper for the selection. The sender SHALL NOT offer Select All or broadcast.
+People SHALL list eligible members, label the current member '(you)', and allow self-send with a usable encryption key. People SHALL omit unavailable status and counts. Desktop SHALL show People beside Paper with independent row toggles and highlight selections without checkmarks. On narrow screens, tapping opens Paper and long-press starts multi-selection with a separate action to open Paper. The sender SHALL NOT offer Select All or broadcast.
 
 #### Scenario: Choose multiple recipients on a narrow screen
 
@@ -68,26 +68,31 @@ The sender SHALL show eligible directory members. People SHALL show mock readine
 
 #### Scenario: Inspect printer information
 
-- **WHEN** a person views People or the sender's own printer status
-- **THEN** the icons show green and white mock readiness without visible status text, and People shows neither numeric print counts nor a member total
+- **WHEN** People opens without live readiness or print-count data
+- **THEN** the sender shows neither status icons nor counts for that data
+
+#### Scenario: Send to yourself
+
+- **WHEN** an enrolled browser selects its own member in People and sends a valid job
+- **THEN** the sender publishes the encrypted job to that member’s inbox through the same path as any other job
 
 ### Requirement: Send to selected recipients
 
-The sender SHALL send without a confirmation dialog. It SHALL encrypt the same raster separately for each selected recipient and report which publications the broker acknowledged and which it could not confirm, without implying device receipt or printing. It SHALL preserve the draft on an unconfirmed send and SHALL NOT offer a dedicated retry action.
+The sender SHALL send without a confirmation dialog. It SHALL encrypt the same raster separately for each selected recipient and report only publications it could not confirm, without implying device receipt or printing. It SHALL preserve the draft on an unconfirmed send and SHALL NOT offer a dedicated retry action.
 
 #### Scenario: Partial broker acknowledgment
 
 - **WHEN** the broker acknowledges one recipient's publication but the sender cannot confirm another's
-- **THEN** the sender identifies both outcomes by recipient and preserves the draft
+- **THEN** the sender identifies the unconfirmed recipient, shows no acknowledgment banner, and preserves the draft
 
 ### Requirement: Separate sender Settings
 
-Manual sender setup SHALL be available on a separate Settings page. Settings SHALL offer a way back to the workspace. A provisioned browser SHALL open the workspace without exposing credentials, key controls, or bench diagnostics in the main workflow.
+The hosted sender SHALL keep Settings separate from Paper. Until approval, it SHALL show only enrollment and accept a pasted printer enrollment link or its full code. A printer link SHALL start enrollment automatically. An approved browser SHALL open Paper. The owner workflow SHALL NOT expose manual credentials, key export, or bench diagnostics.
 
 #### Scenario: Edit sender setup
 
-- **WHEN** a person opens Settings from the workspace
-- **THEN** they can access manual sender setup without displaying those controls in Paper
+- **WHEN** a fresh browser opens the hosted sender without an enrollment link
+- **THEN** the enrollment page tells the owner where to get a link or code and keeps Paper hidden until approval
 
 ### Requirement: Paper toolbar
 
