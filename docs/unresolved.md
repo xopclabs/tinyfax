@@ -24,10 +24,10 @@ These gaps must not be filled by treating illustrations elsewhere as fixed contr
 
 ## Device lifecycle and storage
 
-- The exact ESP32-S3 variant, flash and PSRAM configuration, compiled firmware size, partition boundaries, filesystem choice, NVS namespaces and storage capacity.
+- The production ESP32-S3 variant, PSRAM configuration, print storage layout and capacity. Carol's verified OTA layout is in [Flash and OTA](firmware-and-storage.md).
 - How the printer boot/power switch causes a predictable ESP32 restart or AP recovery trigger once permanently wired; power rail current, charging path and brownout behavior.
 - Captive-portal behavior across phone operating systems and captive browsers.
-- Whether signed OTA is forced, owner-initiated or automatically applied; trusted manifest format, update versioning, rollback success checks and storage migration rules.
+- Compatibility rules for future changes to saved data that would prevent an older release from reading it.
 - Backup or repair policy if the device decryption key is physically lost or flash is erased. Routine device recovery explicitly does not erase that key.
 
 ## Browser and UX

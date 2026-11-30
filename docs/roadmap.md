@@ -30,5 +30,5 @@ The first three steps can start after milestone 2 without the breakout boards. C
 
 1. [ ] **Make membership and browser setup repeatable.** Give the administrator a provisioning workflow that adds members without redeploying clients. Let owners enroll, replace, and revoke browsers through their printer, even after losing all browser data.
 2. [ ] **Make local recovery usable.** Provide authenticated local setup and a recovery AP. Verify that owners can change Wi-Fi, block senders, and diagnose connectivity without administrator help.
-3. [ ] **Make firmware updates safe.** Confirm that the integrated firmware fits the target board. Verify signed OTA and rollback that preserve identity and settings. Restrict remote maintenance to authorized actions.
+3. [x] **Make firmware updates safe.** Verify administrator-requested OTA and rollback on Carol. Use verified HTTPS and the configured GitHub release repository. Preserve printer identity and setup.
 4. [ ] **Hand off two units.** Have both households send text and images with their own printers off. Exercise offline recipient delivery within broker limits, and have owners try browser and Wi-Fi recovery without developer help.

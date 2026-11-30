@@ -1,6 +1,6 @@
 # Firmware storage and OTA
 
-The partition table and flash capacities are not yet fixed.
+Carol uses the 4 MiB ESP32-S3 layout in [`firmware/partitions.csv`](../firmware/partitions.csv). That layout preserves the original NVS region and adds two app slots and OTA selection data. Migrating from the single-app layout requires USB.
 
 ## Permanent and mutable data
 
@@ -20,13 +20,13 @@ Separate NVS areas for identity and mutable settings, plus a small filesystem/pa
 
 ## Application OTA
 
-ESP-IDF can maintain two OTA application slots. The running firmware downloads a new signed release via HTTPS into the inactive app partition, checks authenticity and target compatibility, selects the new partition and reboots. The new firmware reads the same identity and settings partitions. A rollback-enabled bootloader can return to the previous app if the new one fails to confirm healthy startup.
+The administrator can publish a retained update request for one printer with [`tools/firmware-update.cjs`](../tools/firmware-update.cjs). A request names an exact release tag. The printer does not accept a download URL from MQTT or look for the latest release. It downloads `tinyfax-esp32s3.bin` from the configured GitHub repository into the inactive app slot. The downloader verifies HTTPS for the initial request and each redirect. The firmware checks the image, target, and embedded release tag. There is no separate release signature. People who can publish assets in the configured repository can supply firmware.
 
-A practical self-check should establish that permanent identity loads, required local recovery services initialize, and saved state can be interpreted. The device should not require an available MQTT broker or a connected P21 at that instant merely to confirm its firmware. A/B rollback changes the app image, **not** old NVS/filesystem data; a new firmware version must avoid destructive migrations that make the previous image unreadable.
+The printer reports its running version and the last request outcome on its retained status topic. An exact match reports `already_running`. A missing or invalid asset reports `failed`. A transient download error keeps the current app running and retries with backoff. An administrator can request a downgrade to a release that can read the printer's saved data.
 
-GitHub Releases is the intended firmware distribution channel. A privileged MQTT message can request `check_update`; the ESP32 fetches firmware from a configured, trusted release source rather than accepting an arbitrary URL from MQTT. A boot-time or occasional check covers devices that were offline during an MQTT trigger. Release authenticity, trusted signing keys, firmware target, rollback rules and recovery behavior are part of the eventual OTA specification, not assumptions satisfied by HTTPS alone.
+The bootloader rolls back if the candidate fails to confirm startup. The candidate must load identity and settings and start local recovery Settings within 20 seconds. Confirmation does not require MQTT or a P21. The printer reports `installed` only after marking the candidate boot valid. If the previous app returns, it reports `rolled_back`. Rollback restores the app, not NVS. Releases must keep saved data readable by the previous app.
 
-Relevant ESP-IDF mechanisms include `esp_https_ota()`, application OTA metadata and `esp_ota_mark_app_valid_cancel_rollback()` when configured for app-controlled rollback. See the [ESP32-S3 OTA reference](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/ota.html). The installed ESP-IDF version and build configuration are not recorded here.
+Build the release asset with [`tools/build-firmware-release.sh`](../tools/build-firmware-release.sh) in the ESP-IDF environment. Use the same tag in the build and in GitHub Releases. See the [ESP32-S3 OTA reference](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/ota.html) for the bootloader's app confirmation and rollback states.
 
 ## Flash and memory limits
 

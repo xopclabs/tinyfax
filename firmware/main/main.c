@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "firmware_update.h"
 #include "driver/usb_serial_jtag.h"
 #include "freertos/FreeRTOS.h"
 #include "esp_crt_bundle.h"
@@ -38,6 +39,7 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (tf_member.id[0]) {
         tf_member_mqtt_event(event);
         tf_enrollment_event(event);
+        tf_update_event(event);
         return;
     }
     switch (id) {
@@ -115,6 +117,9 @@ static void load_settings(struct settings *settings)
     bool saved = result == ESP_OK && size == sizeof(*settings);
     ESP_ERROR_CHECK(saved || result == ESP_ERR_NVS_NOT_FOUND ? ESP_OK :
                     result == ESP_OK ? ESP_ERR_INVALID_SIZE : result);
+    ESP_ERROR_CHECK(!saved || (memchr(settings->ssid, 0, sizeof(settings->ssid)) &&
+        memchr(settings->password, 0, sizeof(settings->password)) &&
+        memchr(settings->token, 0, sizeof(settings->token))) ? ESP_OK : ESP_ERR_INVALID_SIZE);
 
     usb_serial_jtag_driver_config_t usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
@@ -196,6 +201,7 @@ static bool preview_command(char command)
 void app_main(void)
 {
     ESP_LOGI(tag, "USB console ready");
+    tf_update_start_boot_deadline();
     ESP_ERROR_CHECK(nvs_flash_init());
     tf_member_load();
     struct settings settings = {0};
@@ -215,7 +221,7 @@ void app_main(void)
     memcpy(config.sta.ssid, settings.ssid, strlen(settings.ssid));
     memcpy(config.sta.password, settings.password, strlen(settings.password));
     if (tf_member.id[0]) {
-        ESP_ERROR_CHECK(tf_member_mqtt_init() && tf_enrollment_init() ? ESP_OK : ESP_FAIL);
+        ESP_ERROR_CHECK(tf_member_mqtt_init() && tf_enrollment_init() && tf_update_init() ? ESP_OK : ESP_FAIL);
         ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
         wifi_config_t hotspot = {0};
         char hostname[TF_LOCAL_NAME_SIZE];
@@ -230,7 +236,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
     ESP_ERROR_CHECK(esp_wifi_start());
     if (tf_member.id[0]) {
-        ESP_ERROR_CHECK(tf_settings_start() ? ESP_OK : ESP_FAIL);
+        ESP_ERROR_CHECK(tf_settings_start() && tf_update_confirm_and_start() ? ESP_OK : ESP_FAIL);
         char hostname[TF_LOCAL_NAME_SIZE];
         tf_member_local_name(hostname);
         if (mdns_init() != ESP_OK || mdns_hostname_set(hostname) != ESP_OK ||

@@ -254,11 +254,12 @@ static esp_err_t post_settings(httpd_req_t *request)
 bool tf_settings_start(void)
 {
     nvs_handle_t store;
-    if (nvs_open("tinyfax", NVS_READONLY, &store) == ESP_OK) {
-        size_t length = sizeof(pin);
-        pin_set = nvs_get_blob(store, "settings-pin", &pin, &length) == ESP_OK && length == sizeof(pin);
-        nvs_close(store);
-    }
+    if (nvs_open("tinyfax", NVS_READONLY, &store) != ESP_OK) return false;
+    size_t length = sizeof(pin);
+    esp_err_t result = nvs_get_blob(store, "settings-pin", &pin, &length);
+    nvs_close(store);
+    if (result != ESP_ERR_NVS_NOT_FOUND && (result != ESP_OK || length != sizeof(pin))) return false;
+    pin_set = result == ESP_OK;
     ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     if (!ap) return false;
     esp_netif_dns_info_t dns = {.ip.type = ESP_IPADDR_TYPE_V4};
