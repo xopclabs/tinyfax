@@ -4,21 +4,19 @@ These gaps must not be filled by treating illustrations elsewhere as fixed contr
 
 ## Broker and network policy
 
-- Provider choice, present plan limits and enforcement: maximum MQTT publication size, WSS support, ACL semantics, retained-message permissions, message expiry, persistent-session expiry, queued-message storage and outages.
+- flespi plan limits in practice, including maximum publication size, offline queue capacity and behavior during outages.
 - Production topic prefix, message versions, and the final ACLs for operations beyond member jobs and enrollment.
-- Network member directory format, authoritative update behavior, key record deletion/rotation and member removal semantics.
+- Member removal, key rotation, and stale retained-record cleanup.
 - Whether the broker stores a per-recipient queue on the chosen free plan across reconnects and service restarts, and how queue exhaustion is surfaced.
 
 ## Job format and USB semantics
 
 - Actual P21 print width, raster row packing, feed semantics, native USB protocol and keepalive parameters. Those values must be taken from the working P21 USB driver code when available.
-- Maximum bitmap height/payload size and whether jobs use one MQTT publication or application-level chunks. If chunked: framing, correlation IDs, ordering, hash validation, resume and partial-job cleanup.
-- Canonical signed-envelope serialization, signed fields, lengths, compression (if any), job expiry, receipt schema, replay window and message ID persistence.
+- Whether production needs a durable raster queue or larger jobs than the current [single-publication format](print-jobs.md) permits.
 - Exact failure transitions for incomplete USB printing and reboot; whether ambiguous output is retried, suppressed or offered as manual reprint.
 
 ## Cryptographic protocol and enrollment
 
-- Final algorithm suite and key serialization; P-256/ECDH/HKDF/AES-GCM and ECDSA/SHA-256 are design candidates, not a deployed interoperable format.
 - Recipient encryption-key authentication and rotation, including whether to accept jobs encrypted to a previous device key.
 - Broker-side credential rotation and revocation if a shared browser MQTT credential leaks.
 
@@ -32,7 +30,7 @@ These gaps must not be filled by treating illustrations elsewhere as fixed contr
 
 ## Browser and UX
 
-- Static host/domain, image/text rasterizer, preview details, browser IndexedDB schema, and behavior if browser credentials are lost or revoked.
+- Recovery after broker credential loss or revocation, distinct from enrolling a replacement browser key.
 - Whether sender-facing receipts distinguish accepted-by-broker, accepted-by-printer and USB submission; handling blocked senders and quiet hours if added.
 
 The selected answers should replace the corresponding canonical reference once implemented. Do not copy a complete new specification into this register.

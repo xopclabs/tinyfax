@@ -1,56 +1,39 @@
 # MQTT transport
 
+Tinyfax uses one managed flespi broker. The hosted sender connects to `wss://mqtt.flespi.io/mqtt` over MQTT 5. The ESP32 connects to `mqtts://mqtt.flespi.io:8883` with the ESP-IDF certificate bundle. Both connect outbound. There is no Tinyfax application server in the message path.
 
-## Connections
-
-Printers establish outbound MQTT/TLS connections. The public HTTPS website connects to the broker over MQTT/WSS using browser-scoped credentials. Neither needs an internet-reachable listener in a home router.
-
-Each printer keeps a stable MQTT client ID, a persistent subscription to its inbox and a nonzero session lifetime. Print publications use QoS 1. MQTT can redeliver QoS 1 messages, so the application needs unique job IDs and a persistent deduplication policy described in [print jobs](print-jobs.md).
-
-A printer may publish retained online presence and set an offline Last Will. Presence reports MQTT connectivity, not successful USB printing. MQTT's own keepalive is separate from the USB keepalive for the P21.
-
-## Offline delivery boundary
-
-A broker can queue QoS 1 messages for an absent printer only when the relevant persistent session/subscription already exists, has not expired, and has sufficient provider queue capacity. Message expiry, session expiry, storage quotas, and provider restarts can discard queued work. A new printer that has never subscribed cannot be assumed to have an offline inbox.
-
-MQTT PUBACK confirms handling at the MQTT protocol level. It does **not** prove that an ESP32 accepted, persisted, decrypted or printed the message. If those distinctions are exposed, they require application-level receipts.
-
-There is no requirement to buffer every outgoing message on the sender's ESP32. Browser messages go directly to the recipient through MQTT even if the sender printer is offline. If both printers are off, a still-online browser can publish and the broker may queue for the recipient under the conditions above.
-
-## Suggested topic families
-
-A candidate namespace, useful when assessing provider ACL capabilities:
-
-```text
-tinyfax/v1/members                         admin → all, retained
-
-tinyfax/v1/encryption/<member>            owner device → all, retained
-tinyfax/v1/signing/<member>               owner device → all, retained approval record
-
-tinyfax/v1/to/<recipient>                 sender web → recipient device
-tinyfax/v1/receipts/<sender>/<message-id> recipient device → sender web
-
-tinyfax/v1/enroll/<member>                member web → member device
-
-tinyfax/v1/presence/<member>              member device → all, retained
-tinyfax/v1/control/<member>               administrator → member device
+```mermaid
+flowchart LR
+    H[GitHub Pages] -->|Static assets| B[Sender browser]
+    A[Network administrator] -->|Member directory and release requests| M[flespi]
+    B -->|Signed encrypted job over WSS| M
+    M -->|Recipient inbox over TLS| P[Recipient ESP32]
+    P -->|Public encryption key and approved browser keys| M
+    P -->|Accepted raster in preview build| U[USB preview program]
 ```
 
-The sender confirms enrollment against the member's retained approval record. Receipt, presence, and control topics remain examples.
+## Topics and permissions
 
-## Authorization model
+The bench member network uses `tinyfax-test/members-v1` as its provisioned root. The table uses `<root>` because the root is configuration, not part of the wire format. `<member>` is a stable member ID, not a display name. Read and write permissions below describe the scoped roles. The broker management credential is separate and more privileged.
 
-Broker permissions should default to deny and be bound to authenticated principal identities, not user-supplied JSON names. In particular:
+| Topic under `<root>` | Publisher | Readers | Retained |
+| --- | --- | --- | --- |
+| `members` | Administrator | Printers and browsers | Yes |
+| `encryption/<member>` | That printer | Browsers | Yes |
+| `signing/<member>` | That printer | Printers and that member's browsers | Yes |
+| `enroll/<member>` | That member's browsers | That printer | No |
+| `to/<member>` | Enrolled or provisioned browser credentials | That printer | No |
+| `firmware/request/<member>` | Firmware administrator | That printer | Yes |
+| `firmware/status/<member>` | That printer | Firmware administrator | Yes |
 
-- A member's browser credential can publish jobs to any member inbox and request enrollment only for its own member. It cannot publish authoritative signing-key approvals. The recipient verifies the claimed sender from the signed envelope, not the inbox topic.
-- Bob's printer can subscribe to Bob's incoming jobs and enrollment requests, and can publish Bob's authorized signing-key records and public encryption key; it cannot modify Alice's key records.
-- Only an administrator identity can add or remove network members or issue privileged cross-device controls.
-- Recipients must verify application signatures using [approved keys](identity.md); broker authentication alone is not a cryptographic proof of authorship.
+The ACL permits a browser credential to publish to every inbox. The receiver does not infer the sender from that permission. It verifies the claimed sender against an approved browser signing key. There is no application-level job receipt or general presence topic in this path. Carol's experimental P21 telemetry is separate from release status and is not part of the repository firmware.
 
-Inbox permissions apply to message delivery, live and queued. A successful subscription acknowledgment does not establish that the subscribing client can receive the topic's messages.
+[`tools/member-acl.cjs`](../tools/member-acl.cjs) defines the scoped rules; [`tools/create-member-credentials.cjs`](../tools/create-member-credentials.cjs) provisions a device and browser token. Browsers enrolled for the same member share the browser token but have independent signing keys. A successful SUBACK does not prove that a client receives messages: flespi can grant the subscription and filter delivery. Verify isolation by testing message visibility. The [firmware OTA results](../openspec/changes/archive/2026-11-30-request-firmware-updates/results.md) record the live firmware ACL checks.
 
-## Broker selection
+## Delivery and failure
 
-No provider has been selected. **flespi** and **EMQX Cloud Serverless** were considered for managed hosting. Selection depends on present WSS/TLS support, topic ACL granularity, session persistence, queue limits, maximum publication size, client limits and cost. Free-tier figures are not fixed here because they change independently of the project.
+Browser clients use clean sessions. The printer uses a stable client ID and requests a 600-second session expiry. On a new session it subscribes to its inbox at QoS 1. On a resumed session it keeps the existing inbox subscription. On connection it refreshes the member directory and signing keys before authorizing jobs. Enrollment requests use QoS 0. Job publications use QoS 1 and are not retained.
 
-The initial design uses one logical broker. Independent backup brokers would not share pending messages or session state automatically. Broker failover and bridging are not part of this transport contract.
+An offline printer can receive queued work only if its inbox subscription already exists and the broker still has its session and message. The browser does not set MQTT message expiry on job publications. The receiver enforces the signed job's 600-second validity window after delivery. Session expiry and the signed validity window are separate limits. Broker quotas and outage behavior still need qualification. A newly provisioned printer that has never subscribed has no offline inbox.
+
+PUBACK confirms broker handling, not receiver acceptance or printing. QoS 1 may redeliver work, so the receiver checks persistent replay state. Sending requires neither the sender's printer nor a browser connection to the recipient's local network. See [identity and cryptography](identity.md) for the broker trust boundary and [print jobs](print-jobs.md) for what acceptance means.

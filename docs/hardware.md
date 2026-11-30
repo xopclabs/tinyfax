@@ -1,6 +1,6 @@
 # PeriPage P21 and ESP32-S3 integration
 
-The November 2026 breadboard prototype printed to the P21 over USB from an ESP32-S3 and exercised USB keepalive. The prototype tests did not cover permanent assembly, power cycling, USB reconnection, or the supply and charging path.
+The breadboard prototype printed to the P21 over USB from an ESP32-S3. On Carol, temporary OTA diagnostics printed a checkerboard and a monochrome photo. A separate diagnostic sent paper-free battery queries about once a second and reported USB write status to MQTT. The owner reported the printer stayed awake for a few hours. The diagnostic did not validate printer replies, and it is not the checked-in P21 driver. Browser-to-paper delivery and permanent assembly remain unverified.
 
 ## Assembly model
 

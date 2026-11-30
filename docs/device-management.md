@@ -9,7 +9,7 @@ The printers share a setup hotspot password supplied by the administrator. The h
 
 ## AP lifecycle
 
-The desired lifecycle is:
+The member firmware uses this lifecycle:
 
 ```text
 On ESP32 boot:
@@ -31,7 +31,7 @@ Wi-Fi connected, MQTT unavailable:
 
 The join deadline is measured at Wi-Fi association, not when the Settings page loads. A joined setup session ends after ten minutes. A device without working home Wi-Fi keeps the hotspot available for recovery.
 
-Entering AP recovery does not reset identity or erase saved Wi-Fi credentials. A new SSID/password should be tested before discarding a working configuration. If the home network changes completely, the AP still provides access.
+Entering AP recovery does not reset identity or erase saved Wi-Fi credentials. Settings commits the new Wi-Fi credentials before trying to connect. It does not restore the previous credentials if the new connection fails. The setup hotspot provides recovery.
 
 ## Management surface
 
@@ -43,13 +43,8 @@ The local interface covers:
 | New browser | Open a window for one new browser and show the hosted enrollment link (see [enrollment](enrollment.md)) |
 | Browsers | List approved signing-key identities and revoke them |
 | Browser recovery | Enroll a replacement browser even when all prior browser data is lost |
-| Incoming policy | Maintain an owner-controlled blocklist of senders |
-| Diagnostics | Show network, MQTT and USB printer state, with optional test print |
-| Device operations | Restart and request a firmware update check, subject to authorization |
 
-Blocklisting is decided by the recipient printer. A properly signed message from a blocked member is not printed. The sender's broker credentials do not override this local decision. Whether the sender receives a rejection receipt is an application-level policy not yet specified.
-
-A printer may print a hotspot join QR during initial configuration. Normal boots should not waste paper. Keep the browser credential handoff on the Settings page rather than on a printout.
+Sender blocklists and a general USB diagnostics panel are not implemented. The USB preview build emits a setup QR on serial; the normal firmware does not print a setup QR on paper.
 
 ## Power-cycle recovery
 
@@ -57,4 +52,4 @@ This boot-time recovery mechanism depends on the ESP32 actually restarting when 
 
 ## Remote maintenance boundary
 
-The administrator may send scoped MQTT commands to request diagnostics, reboot, update checks or temporary AP enabling while the device is online. These controls cannot repair a device that lacks Wi-Fi or broker connectivity. They must not erase permanent MQTT credentials or the printer's decryption key. A destructive factory reset is not an everyday user operation; see [flash and OTA](firmware-and-storage.md).
+The implemented remote maintenance action is the administrator's retained [exact-release firmware request](firmware-and-storage.md). There is no general remote reboot or hotspot-enable command. OTA cannot repair a printer that cannot reconnect to the network. They must not erase permanent MQTT credentials or the printer's decryption key. A destructive factory reset is not an everyday user operation; see [flash and OTA](firmware-and-storage.md).

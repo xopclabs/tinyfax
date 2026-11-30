@@ -12,12 +12,30 @@ There is no anonymous sign-up. A provisioning script is a possible implementatio
 
 The printer, not the browser, authorizes new signing keys. One enrolled browser can send while its printer is offline; enrollment of a **new** browser requires that owner's printer to be reachable through MQTT to approve it.
 
-1. The device opens its initial enrollment window on its first connection to MQTT. For later browsers, the owner opens a window from [printer Settings](device-management.md). A window lasts five minutes or until the device approves one distinct key.
+1. The owner opens the initial or later enrollment window from [printer Settings](device-management.md). The initial action requires a Printer PIN, working Wi-Fi, and an online broker session. A window lasts five minutes or until the device approves one distinct key.
 2. Settings shows a link to the hosted sender. The fragment carries the member identity and pre-issued browser MQTT credential, not the printer credential. If the hotspot has no internet access, the owner leaves it before opening the hosted page.
 3. The hosted page removes the fragment and generates a signing key locally. It submits the public key on the member's enrollment topic. The device stores approval and publishes the updated approved-key record. The browser keeps the private key and confirms approval from that record.
 4. If the window closed before approval, the browser keeps the same pending key. The owner can reopen enrollment and retry without transferring the MQTT credential again.
 
 The MQTT credential is shared by the member's browsers. Any holder of it can submit an enrollment request for that member and claim an open slot. An ordinary restart or reconnect does not open a new slot.
+
+```mermaid
+sequenceDiagram
+    participant O as Owner in printer Settings
+    participant P as Member ESP32
+    participant B as Hosted sender browser
+    participant M as flespi
+    O->>P: Open enrollment window
+    P-->>O: Show enrollment link or code
+    O->>B: Open link or paste code
+    B->>B: Generate browser signing key
+    B->>M: Publish public key to enrollment topic
+    M->>P: Deliver enrollment request
+    P->>P: Persist approval
+    P->>M: Publish retained approved-key record
+    M-->>B: Deliver approval
+    B->>B: Enable sending
+```
 
 ## Registration authority and revocation
 

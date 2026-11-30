@@ -1,51 +1,47 @@
 # Identity and cryptography
 
-The algorithm examples are candidates; no interoperable wire encoding has been specified.
+A member has a stable ID and a display name. The ID addresses jobs; the name is a label. The printer uses its own scoped MQTT credential. Each member's browsers share a separate MQTT credential, but each browser generates its own non-extractable P-256 signing key and stores it in IndexedDB. The member's printer approves that browser's public key. The recipient printer generates and keeps its own P-256 decryption key in NVS and publishes the public key. Neither browser enrollment nor normal OTA gives the browser the printer's private key.
 
-## Identities
+## Send and verify a job
 
-The system distinguishes a member (`bob`), the member's printer (MQTT device identity), and each browser authorized to send as that member (browser MQTT identity plus registered signing key). Display names are metadata, not proof of identity.
-
-Each printer owns an encryption key pair. Its private decryption key is generated and retained on the ESP32; its public encryption key is published in a protected directory. Each enrolled browser owns an independent signing key pair; its private signing key stays in that browser, and the printer approves publication of the corresponding public verification key. A browser does not receive the printer's decryption key. A printer only needs signing capability if a later feature requires it to originate signed user messages.
-
-This separation means Bob can send to Alice when Bob's printer is offline. Bob's browser encrypts to **Alice's printer public key**, then signs as Bob using **Bob's browser private signing key**.
-
-## Example message security flow
-
-```text
-Bob's browser:
-    raster = encode_print_job(content)
-    recipient_key = trusted_encryption_key("alice")
-    encrypted = encrypt_for(recipient_key, raster)
-    envelope = bind(sender="bob", recipient="alice", id, crypto_fields, encrypted)
-    signature = sign(bob_browser_private_key, encoded_envelope)
-    publish(envelope, signature)
-
-Alice's ESP32:
-    assert key_id belongs to an approved Bob browser
-    assert verify(bob_browser_public_key, encoded_envelope, signature)
-    assert recipient == "alice"; check ID/replay/limits
-    raster = decrypt(alice_printer_private_key, encrypted)
-    accept for printing
+```mermaid
+sequenceDiagram
+    participant B as Sender browser
+    participant M as flespi
+    participant P as Recipient ESP32
+    B->>M: Read recipient public encryption key
+    B->>B: Derive one AES key for this recipient and job
+    B->>B: Encrypt raster and sign header plus ciphertext
+    B->>M: Publish binary envelope to recipient inbox
+    M-->>B: MQTT PUBACK
+    M->>P: Deliver envelope
+    P->>P: Check identities, approved signing key, and signature
+    P->>P: Decrypt and validate raster
+    P->>P: Persist replay entry before accepting
+    Note over P: USB preview build emits the accepted raster
 ```
 
-`encode_print_job`, `encrypt_for` and `encoded_envelope` are conceptual operations; they are **not** APIs already implemented. Cryptographic verification requires a canonical, exact byte sequence shared by JavaScript and ESP-IDF. Sign the sender, recipient, message ID, version, algorithm identifiers, encryption parameters and ciphertext together, with a domain separator and key IDs. The signature must not be computed over JSON with unspecified serialization behavior.
+The sender creates a fresh ephemeral P-256 ECDH key pair and a random 12-byte nonce for each recipient envelope. It derives an AES-256 key with HKDF-SHA-256 using the nonce as salt and `tinyfax/bench-job/v1/aes-gcm` as info. AES-GCM encrypts the raster with the header as additional authenticated data and emits a 16-byte tag. The browser signs `tinyfax/bench-job/v1/sign` followed by the header, ciphertext, and GCM tag using ECDSA P-256 with SHA-256. The signature is 64 bytes in fixed-width `r || s` form.
 
-## Cryptography candidates
+## Version 1 envelope
 
-- Recipient encryption: ephemeral P-256 ECDH, HKDF and AES-GCM (authenticated encryption); the exact key derivation info, AAD, nonce rules, key serialization and ephemeral-key handling are undecided.
-- Sender signatures: ECDSA P-256 with SHA-256; the exact signature encoding is undecided. Browser Web Crypto commonly emits fixed-width `r || s`, while ESP-side verification libraries may accept DER, so interop needs an explicit representation.
-- Browser private signing keys: generate as non-extractable `CryptoKey` objects, stored in IndexedDB. Non-extractability prevents normal raw export but not a compromised page asking the browser to sign.
-- MQTT credentials: authenticate connections and authorize topics. They do not encrypt print content end-to-end.
+The encoder is [`encodeFixtureJob`](../browser/secure-job.mjs) and the matching ESP32 decoder is in [`secure_job.c`](../firmware/main/secure_job.c). Despite the encoder's name, the hosted sender uses it. Integer fields are big-endian.
 
-Use maintained cryptographic libraries; do not implement elliptic-curve primitives manually. Cryptographic randomness, replay protection, key-rotation behavior and acceptance of old signatures must be specified before claiming production security.
+| Byte offset | Field |
+| --- | --- |
+| 0 | `TFJ` and version byte `1` |
+| 4 | Five 16-byte IDs: sender member, recipient member, browser signing key, recipient encryption key, job |
+| 84 | Issuance and expiry, two 32-bit Unix timestamps |
+| 92 | 65-byte uncompressed ephemeral P-256 public key |
+| 157 | 12-byte nonce |
+| 169 | 16-bit raster length |
+| 171 | Ciphertext, 16-byte GCM tag, then 64-byte signature |
 
-## Trust boundaries
+The recipient checks directory membership, the local recipient and key IDs, the validity window, the sender's approved signing key, the signature, and AES-GCM authentication. It validates the decrypted raster before accepting it. The replay ledger holds 32 unexpired sender and job ID pairs in NVS. It fails closed if no slot is available or the write fails. See [print jobs](print-jobs.md) for the acceptance boundary.
 
-The MQTT broker sees topic names, traffic patterns, client identities and public metadata. With properly implemented E2EE and an authentic recipient public key, it cannot read raster plaintext. It may still drop, delay or replay ciphertext within protocol constraints.
+## Trust boundaries to review
 
-A signature proves possession of a private signing key, not that the claimed human typed a particular message. The system accepts it as Bob only if the corresponding public key is registered as belonging to Bob by the authorized authority. That authority is **Bob's printer**, through the enrollment process in [enrollment](enrollment.md). Broker ACLs protect those registration topics. The broker administrator remains trusted not to substitute directory keys or alter authorization.
-
-The administrator also controls the public website and firmware release channel. A malicious website version could capture plaintext before encryption or misuse a browser signing key; a malicious device update could export decrypted content or device keys. The design offers message confidentiality from the honest broker's message storage, not independence from the software maintainer. This is a private network with a trusted administrator, not a trustless federation.
-
-Device keys in ordinary NVS persist across OTA but are not thereby protected from physical flash extraction. See [flash and OTA](firmware-and-storage.md) for storage rules.
+- **Key discovery trusts the broker.** ACLs protect directory topics against other scoped clients. The browser does not independently pin another printer's encryption key. A broker or administrator that substitutes that key can receive jobs encrypted to the substitute. The receiver likewise trusts the broker's approved signing-key records.
+- **TLS and job encryption solve different problems.** The broker sees routing, timing, sizes, and the signed header, including member and key IDs. It does not see the raster plaintext when the recipient key is authentic. It can drop, delay, or replay messages. Compromise of a printer's long-term decryption key can expose previously captured jobs for that key.
+- **Hosted code is trusted.** Non-extractable browser keys prevent raw export through Web Crypto, not signing by malicious same-origin code. A malicious hosted update could also read a draft or substitute the recipient key. Malicious printer firmware could read decrypted jobs or stored keys.
+- **Credential revocation is separate from key revocation.** Removing a browser signing key prevents future acceptance once recipients see the updated approval record. It does not revoke the member's shared browser MQTT credential. Device keys in ordinary NVS are not protected against physical flash extraction.
