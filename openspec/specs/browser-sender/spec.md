@@ -6,6 +6,15 @@ Compose and securely send a monochrome print job from a static browser page with
 
 ## Requirements
 
+### Requirement: Load the hosted sender without an application server
+
+The sender SHALL run from a static HTTPS origin at its deployed project path. The artifact SHALL contain all scripts and styles required to open the sender and connect to MQTT. The artifact SHALL NOT contain credentials or local device configuration.
+
+#### Scenario: Open a deployed project page
+
+- **WHEN** a fresh browser opens the published sender URL
+- **THEN** it loads the sender and its MQTT client without contacting a Tinyfax application server
+
 ### Requirement: Restore a manually provisioned sender
 
 The sender SHALL restore the enrolled member identity, scoped broker credential and its own non-extractable signing key from the same browser profile. It SHALL update People as eligible directory records change.
@@ -87,7 +96,7 @@ The sender SHALL send without a confirmation dialog. It SHALL encrypt the same r
 
 ### Requirement: Separate sender Settings
 
-The hosted sender SHALL keep Settings separate from Paper. Until approval, it SHALL show only enrollment and accept a pasted printer enrollment link or its full code. A printer link SHALL start enrollment automatically. An approved browser SHALL open Paper. The owner workflow SHALL NOT expose manual credentials, key export, or bench diagnostics.
+The hosted sender SHALL keep Settings separate from Paper. Until approval, it SHALL show only enrollment and accept a pasted printer enrollment link or its full code. A printer link SHALL start enrollment automatically. An approved browser SHALL open Paper. The owner workflow SHALL NOT expose manual credential entry, public-key export, or bench diagnostics.
 
 #### Scenario: Edit sender setup
 

@@ -15,7 +15,7 @@ The sender SHALL run from a static HTTPS origin at its deployed project path. Th
 
 ### Requirement: Choose recipients in People
 
-The sender SHALL show eligible directory members. It SHALL omit printer status and print counts when it has no real data. Selection SHALL use row highlights without checkmarks. Desktop SHALL show People beside Paper and allow independent toggles. Narrow screens SHALL open Paper on a tap or start multi-selection on a long press, with a separate action to open Paper for the selection. The sender SHALL NOT offer Select All or broadcast.
+People SHALL list eligible members, label the current member '(you)', and allow self-send with a usable encryption key. People SHALL omit unavailable status and counts. Desktop SHALL show People beside Paper with independent row toggles and highlight selections without checkmarks. On narrow screens, tapping opens Paper and long-press starts multi-selection with a separate action to open Paper. The sender SHALL NOT offer Select All or broadcast.
 
 #### Scenario: Choose multiple recipients on a narrow screen
 
@@ -32,11 +32,16 @@ The sender SHALL show eligible directory members. It SHALL omit printer status a
 - **WHEN** People opens without live readiness or print-count data
 - **THEN** the sender shows neither status icons nor counts for that data
 
+#### Scenario: Send to yourself
+
+- **WHEN** an enrolled browser selects its own member in People and sends a valid job
+- **THEN** the sender publishes the encrypted job to that member’s inbox through the same path as any other job
+
 ### Requirement: Separate sender Settings
 
-The hosted sender SHALL keep Settings separate from Paper. The hosted sender SHALL show only enrollment until the browser is approved. A fresh visit SHALL accept a pasted printer enrollment link or its full code. A printer link SHALL start enrollment automatically. An approved browser SHALL open Paper. The hosted sender SHALL NOT show manual credential entry, public-key export, or bench diagnostics in the owner workflow.
+The hosted sender SHALL keep Settings separate from Paper. Until approval, it SHALL show only enrollment and accept a pasted printer enrollment link or its full code. A printer link SHALL start enrollment automatically. An approved browser SHALL open Paper. The owner workflow SHALL NOT expose manual credential entry, public-key export, or bench diagnostics.
 
 #### Scenario: Edit sender setup
 
-- **WHEN** a fresh browser opens Settings on the hosted sender without an enrollment link
+- **WHEN** a fresh browser opens the hosted sender without an enrollment link
 - **THEN** the enrollment page tells the owner where to get a link or code and keeps Paper hidden until approval
