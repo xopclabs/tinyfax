@@ -24,7 +24,9 @@ The bench member network uses `tinyfax-test/members-v1` as its provisioned root.
 | `enroll/<member>` | That member's browsers | That printer | No |
 | `to/<member>` | Enrolled or provisioned browser credentials | That printer | No |
 | `firmware/request/<member>` | Firmware administrator | That printer | Yes |
-| `firmware/status/<member>` | That printer | Firmware administrator | Yes |
+| `firmware/status/<member>` | That printer | Firmware administrator and scoped developer | Yes |
+| `firmware/upload/<member>` | Scoped developer | That printer | No |
+| `firmware/upload-ack/<member>` | That printer | Scoped developer | No |
 
 The ACL permits a browser credential to publish to every inbox. The receiver does not infer the sender from that permission. It verifies the claimed sender against an approved browser signing key. There is no application-level job receipt or general presence topic in this path. Carol's experimental P21 telemetry is separate from release status and is not part of the repository firmware.
 

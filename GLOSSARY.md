@@ -20,5 +20,8 @@ _Avoid_: Device receipt, print confirmation
 An administrator's instruction for one printer to install an exact published release tag.
 _Avoid_: Check for updates
 
+**Development firmware upload**:
+An interactive transfer of one exact firmware binary to one printer without publishing a release.
+
 **Firmware update outcome**:
 The printer's report of what happened to a firmware update request and which release is running. A broker acknowledgment does not establish the outcome.

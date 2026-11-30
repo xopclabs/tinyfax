@@ -9,7 +9,17 @@ function firmwareAdminRules(root) {
     return [rule(request, 'publish'), rule(status, 'subscribe')];
 }
 
+function firmwareUploadTopics(root, member) {
+    return { upload: `${root}/firmware/upload/${member}`, acknowledgment: `${root}/firmware/upload-ack/${member}` };
+}
+
+function firmwareDeveloperRules(root, member) {
+    const { upload, acknowledgment } = firmwareUploadTopics(root, member);
+    return [rule(upload, 'publish'), rule(acknowledgment, 'subscribe'), rule(firmwareTopics(root, member).status, 'subscribe')];
+}
+
 function memberRules(root, member) {
+    const { upload, acknowledgment } = firmwareUploadTopics(root, member);
     const { request, status } = firmwareTopics(root, member);
     const path = (family, suffix) => `${root}/${family}/${suffix}`;
     return {
@@ -19,8 +29,8 @@ function memberRules(root, member) {
         device: [rule(`${root}/members`, 'subscribe'), rule(path('to', member), 'subscribe'),
             rule(path('enroll', member), 'subscribe'), rule(path('signing', '+'), 'subscribe'),
             rule(path('signing', member), 'publish'), rule(path('encryption', member), 'publish'),
-            rule(request, 'subscribe'), rule(status, 'publish')],
+            rule(request, 'subscribe'), rule(status, 'publish'), rule(upload, 'subscribe'), rule(acknowledgment, 'publish')],
     };
 }
 
-module.exports = { firmwareAdminRules, firmwareTopics, memberRules };
+module.exports = { firmwareAdminRules, firmwareDeveloperRules, firmwareTopics, firmwareUploadTopics, memberRules };

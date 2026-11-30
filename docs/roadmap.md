@@ -20,9 +20,10 @@ The milestones below describe what to deliver and how to verify it. Use OpenSpec
 
 Start after the browser UI review and paper-free messaging demo are complete, and once the breakout boards are soldered.
 
-1. [ ] **Rewrite the P21 integration for ESP32.** Connect the job receiver to a driver that consumes validated raster data. Verify physical output, paper-free keepalive, and USB reconnection.
-2. [ ] **Handle interrupted prints.** Test printer unavailability, USB disconnect during a job, and reboot around USB submission. Define what happens when the device cannot tell whether a job printed. Keep routine messaging tests paper-free.
-3. [ ] **Validate the permanent assembly.** Check power and charging behavior, enclosure fit, and recovery after power cycling. Verify that the owner can reliably reach local setup and that boot and idle operation use no paper.
+1. [x] **Add development OTA over MQTT.** Send a firmware binary to one printer without publishing a GitHub release. Limit access to development firmware and credentials. Validate the image before activation and retain boot confirmation and rollback. Production updates still pull from GitHub Releases.
+2. [ ] **Rewrite the P21 integration for ESP32.** Connect the job receiver to a driver that consumes validated raster data. Verify physical output, paper-free keepalive, and USB reconnection.
+3. [ ] **Handle interrupted prints.** Test printer unavailability, USB disconnect during a job, and reboot around USB submission. Define what happens when the device cannot tell whether a job printed. Keep routine messaging tests paper-free.
+4. [ ] **Validate the permanent assembly.** Check power and charging behavior, enclosure fit, and recovery after power cycling. Verify that the owner can reliably reach local setup and that boot and idle operation use no paper.
 
 ## 4. Prepare and run the two-household pilot
 

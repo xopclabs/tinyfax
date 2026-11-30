@@ -1,4 +1,4 @@
-idf_component_register(SRCS "main.c" "firmware_update.c" "firmware_download.c" "member_config.c" "member_mqtt.c" "member_enrollment.c" "member_settings.c" "hotspot_dns.c" "secure_job.c" "secure_receiver.c" "secure_directory.c" PRIV_REQUIRES app_update bootloader_support esp_app_format esp_driver_usb_serial_jtag esp_http_client esp_partition esp_event esp_netif esp_hw_support esp_http_server esp_timer esp_wifi json lwip mbedtls mqtt nvs_flash)
+idf_component_register(SRCS "main.c" "firmware_update.c" "firmware_upload_manifest.c" "firmware_download.c" "member_config.c" "member_mqtt.c" "member_enrollment.c" "member_settings.c" "hotspot_dns.c" "secure_job.c" "secure_receiver.c" "secure_directory.c" PRIV_REQUIRES app_update bootloader_support esp_app_format esp_driver_usb_serial_jtag esp_http_client esp_partition esp_event esp_netif esp_hw_support esp_http_server esp_timer esp_wifi json lwip mbedtls mqtt nvs_flash)
 set(sender_dir "${CMAKE_CURRENT_LIST_DIR}/../../browser")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sender_dir}/index.html" "${CMAKE_CURRENT_LIST_DIR}/local_settings.html")
 file(READ "${sender_dir}/index.html" local_page)
@@ -14,6 +14,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/local_page.html" "${local_shell}${local_
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/local_page.html" TEXT)
 target_add_binary_data(${COMPONENT_LIB} "${sender_dir}/workspace.css" TEXT)
 target_add_binary_data(${COMPONENT_LIB} "local_settings.js" TEXT)
+target_add_binary_data(${COMPONENT_LIB} "development_firmware_key.pem" TEXT)
 option(TINYFAX_BENCH_ALICE "Use Alice's bench receiver identity" OFF)
 if(TINYFAX_BENCH_ALICE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TINYFAX_BENCH_ALICE=1)

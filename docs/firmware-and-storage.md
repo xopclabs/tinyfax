@@ -28,6 +28,12 @@ The bootloader rolls back if the candidate fails to confirm startup. The candida
 
 Build the release asset with [`tools/build-firmware-release.sh`](../tools/build-firmware-release.sh) in the ESP-IDF environment. Use the same tag in the build and in GitHub Releases. See the [ESP32-S3 OTA reference](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/ota.html) for the bootloader's app confirmation and rollback states.
 
+## Development firmware upload
+
+[`tools/firmware-upload.cjs`](../tools/firmware-upload.cjs) sends one signed binary to a selected printer over MQTT without publishing a release. It reads a scoped developer credential and the development signing key from standard input as JSON fields `developer` and `private_key`. Keep both secrets in SOPS. The firmware contains only the shared public verification key. The signature covers the exact image digest, size, and target. It is reusable across compatible printers; broker permissions determine which printers a developer can target.
+
+The CLI waits for printer acceptance before sending chunks and waits for a printer acknowledgment after each write. It reports the result only after reading the matching upload ID on the firmware status topic. A timeout or disconnect before activation leaves the running app selected and requires a new upload ID. Reinstall and downgrade are allowed. GitHub requests and development uploads share the inactive slot and the same local startup checks.
+
 ## Flash and memory limits
 
 The target is a low-cost ESP32-S3 SuperMini, possibly a 4 MB flash part without PSRAM. A/B OTA, USB, Wi-Fi, MQTT/TLS, the local server, cryptography and print storage must all fit on the actual board. Two large app slots leave comparatively little file storage. Partition sizing and free heap still need verification on the integrated appliance firmware.
