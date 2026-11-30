@@ -15,3 +15,10 @@ _Avoid_: Broker acknowledgment, print confirmation
 **Job acceptance**:
 The recipient's ESP32 has validated a print job and recorded its identity for duplicate detection. It does not confirm paper output.
 _Avoid_: Device receipt, print confirmation
+
+**Firmware update request**:
+An administrator's instruction for one printer to install an exact published release tag.
+_Avoid_: Check for updates
+
+**Firmware update outcome**:
+The printer's report of what happened to a firmware update request and which release is running. A broker acknowledgment does not establish the outcome.
