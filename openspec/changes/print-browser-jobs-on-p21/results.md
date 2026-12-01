@@ -1,0 +1,16 @@
+# Verification
+
+## Streaming components
+
+- Host tests passed for a 65,775-byte spool written in 1 KiB fragments across fake flash and RAM, and for reading a raster through the bounded P21 submission interface. The ESP32-S3 P21 build compiled with the flash adapter. No writes to Carol's spare flash were tested.
+- The host integration test used a 384 × 1,365 job from the browser encoder with mbedTLS 3.6.7 and fake flash and USB. Flipping the last byte of the final fragment failed verification before any USB bytes. The intact fixture matched every raster byte at the USB output.
+- Carol installed `tinyfax-p21-stream-dev-3` over development MQTT OTA. A scoped client used the browser encoder and a temporary signing key to send 14,655-byte and 65,775-byte publications through flespi. Carol reported two completed USB submissions and no interruptions. Reported minimum free internal heap was 112,288 bytes and the sampled largest block was 73,728 bytes. This was a sequential test, not burst capacity verification. The temporary signing record was restored after the test.
+- The previous build reported an encryption rejection for a fragmented job. The ESP-IDF GCM backend does not set the final output length when it emits no bytes. Initializing that value before finalization resolved the live rejection. The observer confirmed paper output with the expected edge lines. Output height and the interior stripe pattern were not independently checked. The hosted-browser attempt showed one completed USB submission, but paper output was not confirmed. The owner reported that connecting the laptop to the assembled printer's USB port stopped printing, including during an active print. The laptop and ESP32 share the P21 data pair in this configuration. Hosted-browser paper output and idle P21 reconnect remain unverified.
+
+## First printing build
+
+- ESP-IDF 5.5.4 cross-compiled separate ESP32-S3 P21 and USB preview builds with separate SDK configurations. The P21 configuration selected the UART console and no secondary USB console. CMake rejected a build with both output modes enabled.
+- The host C test captured the expected USB command bytes and raster for a one-row submission. The idle operation emitted only the four-byte battery query. A simulated disconnect after initialization stopped the submission before any raster bytes. These checks use a fake transport and do not verify P21 output or host re-enumeration.
+- The browser suite passed 3 tests and the USB preview Python suite passed 4 tests. The integrated P21 firmware cross-compiled with ESP-IDF 5.5.4.
+- Carol installed the 1,185,920-byte `tinyfax-p21-print-dev-1` build through development OTA. The first transfer hit a 300-second caller timeout after acknowledging at least 917,504 bytes. The retry succeeded after the incomplete transfer expired.
+- After reboot, Carol's local settings responded over Wi-Fi. The administrator received retained diagnostics with `available: true` and zero completed, interrupted, or declined jobs. The idle reading reported 61,084 bytes minimum free internal heap and a 31,744-byte largest free block. A maximum-height raster alone requires a contiguous 65,524 bytes with the current receiver. No maximum-size job or other print was sent. Queue limits under load, ACL isolation, USB reconnection, and paper output remain unverified.

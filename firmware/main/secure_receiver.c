@@ -1,4 +1,7 @@
 #include "secure_receiver.h"
+#ifdef TINYFAX_P21
+#include "p21_usb.h"
+#endif
 #include "bench_identity.h"
 #include "secure_job.h"
 
@@ -8,6 +11,8 @@
 #ifdef TINYFAX_USB_PREVIEW
 #include "esp_timer.h"
 #include "mbedtls/base64.h"
+#endif
+#if defined(TINYFAX_USB_PREVIEW) || defined(TINYFAX_P21)
 #include "mbedtls/platform_util.h"
 #endif
 #include <string.h>
@@ -233,6 +238,31 @@ void tf_preview_raster(const uint8_t id[16], const char *kind, unsigned width, u
 }
 #endif
 
+#ifdef TINYFAX_P21
+const char *tf_receiver_enqueue_spool(const struct job_spool *spool, const uint8_t recipient_id[16],
+                                      const uint8_t recipient_key_id[16], const uint8_t sender_id[16],
+                                      const uint8_t signer_id[16], const uint8_t signing_point[65])
+{
+    struct tf_job job = {0};
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const char *error = tf_verify_spooled_job(spool, time(NULL), recipient_id, recipient_key_id,
+                                              sender_id, signer_id, signing_point, private_key, &job);
+    if (!error && !p21_usb_enqueue(&job)) error = "print-queue-unavailable";
+    mbedtls_platform_zeroize(job.stream_key, sizeof(job.stream_key));
+    xSemaphoreGive(lock);
+    return error;
+}
+
+bool tf_receiver_accept_print(const struct tf_job *job)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    uint32_t now = time(NULL);
+    bool accepted = job->expiry > now && !record_job(job, now);
+    xSemaphoreGive(lock);
+    return accepted;
+}
+#endif
+
 static void receive_job(const uint8_t *data, size_t len, const uint8_t *expected_recipient,
                         const uint8_t *expected_recipient_key, const uint8_t *expected_sender,
                         const uint8_t *key_id, const uint8_t *key)
@@ -252,13 +282,22 @@ static void receive_job(const uint8_t *data, size_t len, const uint8_t *expected
 #endif
     const char *error = key ? tf_verify_job(data, len, now, expected_recipient, expected_recipient_key,
                                            expected_sender, key_id, key, private_key, &job) : "authorization";
+#ifdef TINYFAX_P21
+    if (!error) {
+        if (p21_usb_enqueue(&job)) job.preview_raster = NULL;
+        else error = "print-queue-unavailable";
+    }
+#else
     if (!error) error = record_job(&job, now);
+#endif
     if (error) {
         ESP_LOGW(tag, "Job rejected: %s", error);
 #ifdef TINYFAX_USB_PREVIEW
         tf_preview_reject(wire_id, error);
 #endif
-    } else {
+    }
+#ifndef TINYFAX_P21
+    else {
         char id[33], hash[65];
         hex_encode(job.id, sizeof(job.id), id);
         hex_encode(job.raster_hash, sizeof(job.raster_hash), hash);
@@ -270,7 +309,8 @@ static void receive_job(const uint8_t *data, size_t len, const uint8_t *expected
                                       raster + 4, job.preview_length - 4, job.raster_hash);
 #endif
     }
-#ifdef TINYFAX_USB_PREVIEW
+#endif
+#if defined(TINYFAX_USB_PREVIEW) || defined(TINYFAX_P21)
     if (job.preview_raster) {
         mbedtls_platform_zeroize(job.preview_raster, job.preview_length);
         free(job.preview_raster);

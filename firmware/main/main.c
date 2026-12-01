@@ -3,7 +3,12 @@
 
 #include "cJSON.h"
 #include "firmware_update.h"
+#ifdef TINYFAX_P21
+#include <stdatomic.h>
+#include "p21_usb.h"
+#else
 #include "driver/usb_serial_jtag.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -33,10 +38,44 @@ static EventGroupHandle_t network;
 static int subscription_id;
 static const EventBits_t has_ip = BIT0;
 
+#ifdef TINYFAX_P21
+static atomic_bool diagnostics_online;
+static atomic_uint diagnostics_connection;
+
+static void p21_diagnostics_tick(esp_mqtt_client_handle_t client)
+{
+    static TickType_t last_check;
+    static TickType_t last_publish;
+    static unsigned published_connection;
+    static char published[256];
+    TickType_t now = xTaskGetTickCount();
+    if (!atomic_load(&diagnostics_online) || now - last_check < pdMS_TO_TICKS(1000)) return;
+    last_check = now;
+    unsigned connection = atomic_load(&diagnostics_connection);
+    char status[sizeof(published)];
+    p21_usb_status(status, sizeof(status));
+    if (connection == published_connection && !strcmp(status, published) &&
+        now - last_publish < pdMS_TO_TICKS(600000)) return;
+    char topic[TF_MEMBER_TOPIC_MAX];
+    snprintf(topic, sizeof(topic), "%s/firmware/status/%s/p21", tf_member.root, tf_member.id);
+    if (esp_mqtt_client_enqueue(client, topic, status, 0, 1, true, true) >= 0) {
+        strcpy(published, status);
+        published_connection = connection;
+        last_publish = now;
+    }
+}
+#endif
+
 static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     esp_mqtt_event_handle_t event = data;
     if (tf_member.id[0]) {
+#ifdef TINYFAX_P21
+        if (id == MQTT_EVENT_CONNECTED) {
+            atomic_fetch_add(&diagnostics_connection, 1);
+            atomic_store(&diagnostics_online, true);
+        } else if (id == MQTT_EVENT_DISCONNECTED) atomic_store(&diagnostics_online, false);
+#endif
         tf_member_mqtt_event(event);
         tf_enrollment_event(event);
         tf_update_event(event);
@@ -98,6 +137,7 @@ struct settings {
     char token[512];
 };
 
+#ifndef TINYFAX_P21
 static bool read_field(const cJSON *json, const char *name, char *out, size_t size)
 {
     const cJSON *field = cJSON_GetObjectItemCaseSensitive(json, name);
@@ -107,6 +147,7 @@ static bool read_field(const cJSON *json, const char *name, char *out, size_t si
     strcpy(out, field->valuestring);
     return true;
 }
+#endif
 
 static void load_settings(struct settings *settings)
 {
@@ -121,6 +162,10 @@ static void load_settings(struct settings *settings)
         memchr(settings->password, 0, sizeof(settings->password)) &&
         memchr(settings->token, 0, sizeof(settings->token))) ? ESP_OK : ESP_ERR_INVALID_SIZE);
 
+#ifdef TINYFAX_P21
+    nvs_close(store);
+    ESP_ERROR_CHECK(tf_member.id[0] ? ESP_OK : ESP_ERR_INVALID_STATE);
+#else
     usb_serial_jtag_driver_config_t usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     ESP_LOGI(tag, "USB provisioning ready");
@@ -172,6 +217,7 @@ static void load_settings(struct settings *settings)
         ESP_LOGI(tag, "Provisioning saved");
         return;
     }
+#endif
 }
 
 static void network_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -186,6 +232,7 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id, void *da
     }
 }
 
+#ifndef TINYFAX_P21
 static bool preview_command(char command)
 {
 #ifdef TINYFAX_USB_PREVIEW
@@ -197,15 +244,21 @@ static bool preview_command(char command)
 #endif
     return false;
 }
+#endif
 
 void app_main(void)
 {
+#ifndef TINYFAX_P21
     ESP_LOGI(tag, "USB console ready");
+#endif
     tf_update_start_boot_deadline();
     ESP_ERROR_CHECK(nvs_flash_init());
     tf_member_load();
     struct settings settings = {0};
     load_settings(&settings);
+#ifdef TINYFAX_P21
+    ESP_ERROR_CHECK(p21_usb_start());
+#endif
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
@@ -246,16 +299,20 @@ void app_main(void)
     }
     while (!(xEventGroupWaitBits(network, has_ip, pdFALSE, pdTRUE, pdMS_TO_TICKS(250)) & has_ip)) {
         if (tf_member.id[0]) tf_settings_tick();
+#ifndef TINYFAX_P21
         char command;
         if (usb_serial_jtag_read_bytes(&command, 1, 0) == 1) preview_command(command);
+#endif
     }
 
     esp_sntp_config_t ntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     ESP_ERROR_CHECK(esp_netif_sntp_init(&ntp));
     while (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(250)) != ESP_OK) {
         if (tf_member.id[0]) tf_settings_tick();
+#ifndef TINYFAX_P21
         char command;
         if (usb_serial_jtag_read_bytes(&command, 1, 0) == 1) preview_command(command);
+#endif
     }
 
     uint8_t mac[6];
@@ -274,29 +331,42 @@ void app_main(void)
         .session.keepalive = 10,
         .task.stack_size = 8192,
         // ESP-MQTT advertises its receive buffer as the MQTT 5 packet limit.
+#ifdef TINYFAX_P21
+        .buffer.size = 12288,
+#else
         .buffer.size = TF_JOB_MAX + 256,
+#endif
         .buffer.out_size = 8192,
         .network.timeout_ms = 5000,
         .network.reconnect_timeout_ms = 3000,
     };
     esp_mqtt_client_handle_t client = esp_mqtt_client_init(&mqtt);
     ESP_ERROR_CHECK(client ? ESP_OK : ESP_ERR_NO_MEM);
-    esp_mqtt5_connection_property_config_t session = {.session_expiry_interval = 600};
+    esp_mqtt5_connection_property_config_t session = {
+        .session_expiry_interval = 600,
+#ifdef TINYFAX_P21
+        .maximum_packet_size = TF_JOB_MAX + 256,
+#endif
+    };
     ESP_ERROR_CHECK(esp_mqtt5_client_set_connect_property(client, &session));
     ESP_ERROR_CHECK(esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, mqtt_event, NULL));
     tf_receiver_start();
     if (!tf_member.id[0]) tf_directory_init();
     ESP_ERROR_CHECK(esp_mqtt_client_start(client));
 
-    // The bench console can interrupt Wi-Fi while the board stays powered.
     for (;;) {
-        char command;
         if (tf_member.id[0]) {
             tf_member_mqtt_tick();
             tf_enrollment_tick();
             tf_settings_tick();
         }
         else tf_directory_tick();
+#ifdef TINYFAX_P21
+        p21_diagnostics_tick(client);
+        vTaskDelay(pdMS_TO_TICKS(100));
+#else
+        // The bench console can interrupt Wi-Fi while the board stays powered.
+        char command;
         if (usb_serial_jtag_read_bytes(&command, 1, pdMS_TO_TICKS(100)) != 1) continue;
         if (preview_command(command)) continue;
         if (command == '~') {
@@ -309,5 +379,6 @@ void app_main(void)
         } else {
             tf_receiver_console(command);
         }
+#endif
     }
 }

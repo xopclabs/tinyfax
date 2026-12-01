@@ -12,7 +12,15 @@ struct tf_job {
     uint8_t id[16];
     uint32_t expiry;
     uint8_t raster_hash[32];
-#ifdef TINYFAX_USB_PREVIEW
+#ifdef TINYFAX_P21
+    uint8_t signer[16];
+    uint8_t signing_point[65];
+    uint8_t stream_key[32];
+    uint8_t nonce[12];
+    uint16_t height;
+    const struct job_spool *spool;
+#endif
+#if defined(TINYFAX_USB_PREVIEW) || defined(TINYFAX_P21)
     uint8_t *preview_raster;
     size_t preview_length;
 #endif
@@ -26,6 +34,15 @@ bool tf_preview_hotspot(const uint8_t id[16], const char *ssid, const char *pass
 void tf_preview_stage(const uint8_t id[16], const char *stage);
 void tf_preview_key(const uint8_t id[16], const char *role, const uint8_t key_id[16]);
 void tf_preview_reject(const uint8_t id[16], const char *reason);
+#endif
+
+#ifdef TINYFAX_P21
+const char *tf_verify_spooled_job(const struct job_spool *spool, uint32_t now,
+                                 const uint8_t recipient[16], const uint8_t recipient_key[16],
+                                 const uint8_t sender[16], const uint8_t signer[16],
+                                 const uint8_t signing_public[65], const uint8_t private_key[32],
+                                 struct tf_job *out);
+bool tf_spooled_job_read(void *context, size_t offset, void *out, size_t length);
 #endif
 
 int tf_generate_receiver_key(uint8_t private_key[32], uint8_t public_key[65]);

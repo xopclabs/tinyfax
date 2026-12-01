@@ -2,6 +2,10 @@
 #include "member_config.h"
 #include "secure_job.h"
 #include "secure_receiver.h"
+#ifdef TINYFAX_P21
+#include <stdatomic.h>
+#include "job_spool_flash.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +39,25 @@ static struct {
     int64_t deadline;
 } pending;
 
+#ifdef TINYFAX_P21
+static struct job_spool spool;
+static bool staging;
+static int spool_packet;
+static int64_t spool_deadline;
+static atomic_bool spool_owned;
+static _Atomic(const char *) spool_status = "idle";
+
+const char *tf_member_mqtt_spool_status(void)
+{
+    return atomic_load(&spool_status);
+}
+
+void tf_member_mqtt_release_spool(void)
+{
+    atomic_store(&spool_owned, false);
+}
+#endif
+
 static void clear_pending(void)
 {
     free(pending.data);
@@ -54,6 +77,26 @@ static struct member_entry *entry_for(const uint8_t id[16], bool create)
     memcpy(free_entry->id, id, 16);
     return free_entry;
 }
+
+#ifdef TINYFAX_P21
+bool tf_member_mqtt_accept_print(const struct tf_job *job)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool accepted = false;
+    struct member_entry *sender = membership_ready ? entry_for(job->sender, false) : NULL;
+    if (sender && sender->listed && sender->approved) {
+        for (size_t i = 0; i < sender->count; ++i) {
+            if (!memcmp(job->signer, sender->keys[i].id, sizeof(job->signer)) &&
+                !memcmp(job->signing_point, sender->keys[i].point, sizeof(job->signing_point))) {
+                accepted = tf_receiver_accept_print(job);
+                break;
+            }
+        }
+    }
+    xSemaphoreGive(lock);
+    return accepted;
+}
+#endif
 
 static void reject(const uint8_t *data, size_t length, const char *reason)
 {
@@ -156,8 +199,47 @@ static void update_signing(const cJSON *json, struct member_entry *entry)
     entry->approved = true;
 }
 
+#ifdef TINYFAX_P21
+static void tick_spool(void)
+{
+    if (!staging) return;
+    if (esp_timer_get_time() >= spool_deadline) {
+        atomic_store(&spool_status, "spool-timeout");
+        staging = false;
+        return;
+    }
+    if (!job_spool_complete(&spool)) return;
+    atomic_store(&spool_status, "awaiting-authorization");
+    if (!membership_ready) return;
+    uint8_t header[52];
+    if (!job_spool_read(&spool, 0, header, sizeof(header)) || memcmp(header, "TFJ\x01", 4)) {
+        staging = false;
+        return;
+    }
+    struct member_entry *sender = entry_for(header + 4, false);
+    if (!sender || !sender->listed) { staging = false; return; }
+    if (!sender->approved) return;
+    staging = false;
+    for (size_t i = 0; i < sender->count; ++i) {
+        if (memcmp(header + 36, sender->keys[i].id, 16)) continue;
+        atomic_store(&spool_owned, true);
+        const char *error = tf_receiver_enqueue_spool(&spool, tf_member.bytes, recipient_key, sender->id,
+                                                     sender->keys[i].id, sender->keys[i].point);
+        atomic_store(&spool_status, error ? error : "queued");
+        if (error) {
+            tf_member_mqtt_release_spool();
+            reject(NULL, 0, error);
+        }
+        break;
+    }
+}
+#endif
+
 static void tick_locked(void)
 {
+#ifdef TINYFAX_P21
+    tick_spool();
+#endif
     if (!pending.data) return;
     if (esp_timer_get_time() >= pending.deadline) {
         reject(pending.data, pending.used, "directory-timeout");
@@ -176,7 +258,34 @@ void tf_member_mqtt_tick(void)
 static void receive(esp_mqtt_event_handle_t event)
 {
     bool first = event->current_data_offset == 0;
+#ifdef TINYFAX_P21
+    if (first && matches(event, inbox) && event->data_len != event->total_data_len) {
+        if (staging || pending.data || atomic_load(&spool_owned) || event->retain ||
+            event->total_data_len < 255 || event->total_data_len > TF_JOB_MAX) return;
+        if (job_spool_flash_begin(&spool, event->total_data_len) != ESP_OK) {
+            atomic_store(&spool_status, "spool-erase-failed");
+            return;
+        }
+        atomic_store(&spool_status, "receiving");
+        staging = true;
+        spool_packet = event->msg_id;
+        spool_deadline = esp_timer_get_time() + 5000000;
+    }
+    if (staging && (!first || matches(event, inbox)) && !job_spool_complete(&spool) &&
+        event->msg_id == spool_packet && event->total_data_len == spool.length &&
+        event->current_data_offset == spool.used && event->data_len > 0) {
+        if (!job_spool_append(&spool, event->current_data_offset, event->data, event->data_len)) {
+            atomic_store(&spool_status, "spool-write-failed");
+            staging = false;
+        }
+        tick_spool();
+        return;
+    }
+#endif
     if (first && matches(event, inbox)) {
+#ifdef TINYFAX_P21
+        if (staging || event->data_len != event->total_data_len) return;
+#endif
         if (pending.data) {
             reject((const uint8_t *)event->data, event->data_len, "receiver-busy");
             return;
@@ -255,6 +364,9 @@ bool tf_member_mqtt_init(void)
 {
     directory = calloc(MEMBER_LIMIT, sizeof(*directory));
     lock = xSemaphoreCreateMutex();
+#ifdef TINYFAX_P21
+    if (job_spool_flash_init(&spool) != ESP_OK) return false;
+#endif
     return directory && lock;
 }
 
@@ -263,6 +375,9 @@ void tf_member_mqtt_event(esp_mqtt_event_handle_t event)
     xSemaphoreTake(lock, portMAX_DELAY);
     if (event->event_id == MQTT_EVENT_CONNECTED || event->event_id == MQTT_EVENT_DISCONNECTED) {
         clear_pending();
+#ifdef TINYFAX_P21
+        staging = false;
+#endif
         membership_ready = false;
         generation = 0;
         for (size_t i = 0; i < MEMBER_LIMIT; ++i) free(directory[i].keys);

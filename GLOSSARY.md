@@ -16,6 +16,10 @@ _Avoid_: Broker acknowledgment, print confirmation
 The recipient's ESP32 has validated a print job and recorded its identity for duplicate detection. It does not confirm paper output.
 _Avoid_: Device receipt, print confirmation
 
+**USB submission**:
+The ESP32's transfer of a print job to the attached P21. A completed submission does not confirm paper output.
+_Avoid_: Print confirmation
+
 **Firmware update request**:
 An administrator's instruction for one printer to install an exact published release tag.
 _Avoid_: Check for updates

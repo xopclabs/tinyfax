@@ -1,5 +1,13 @@
 #pragma once
 
+#ifdef TINYFAX_P21
+#include <stdbool.h>
+struct tf_job;
+bool tf_member_mqtt_accept_print(const struct tf_job *job);
+void tf_member_mqtt_release_spool(void);
+const char *tf_member_mqtt_spool_status(void);
+#endif
+
 #include <stdbool.h>
 #include "mqtt_client.h"
 
