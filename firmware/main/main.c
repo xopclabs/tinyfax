@@ -5,6 +5,7 @@
 #include "firmware_update.h"
 #ifdef TINYFAX_P21
 #include <stdatomic.h>
+#include "job_delivery_gate.h"
 #include "p21_usb.h"
 #else
 #include "driver/usb_serial_jtag.h"
@@ -41,6 +42,27 @@ static const EventBits_t has_ip = BIT0;
 #ifdef TINYFAX_P21
 static atomic_bool diagnostics_online;
 static atomic_uint diagnostics_connection;
+static esp_mqtt_client_handle_t job_client;
+
+bool tinyfax_mqtt_before_puback(esp_mqtt_client_handle_t client, int packet_id)
+{
+    (void)packet_id;
+    if (client != job_client) return true;
+    TickType_t started = xTaskGetTickCount();
+    for (;;) {
+        bool work_pending = tf_member_mqtt_job_pending() || p21_usb_busy();
+        enum job_ack_action action = job_ack_decision(atomic_load(&diagnostics_online), p21_usb_ready(),
+                                                      work_pending, xTaskGetTickCount() - started >= pdMS_TO_TICKS(20000));
+        if (tf_member_mqtt_job_needs_redelivery()) return false;
+        if (action != JOB_ACK_WAIT) return action == JOB_ACK_SEND;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+static void job_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    tf_member_mqtt_job_event(data);
+}
 
 static void p21_diagnostics_tick(esp_mqtt_client_handle_t client)
 {
@@ -321,7 +343,7 @@ void app_main(void)
     snprintf(client_id, sizeof(client_id), "tinyfax-rx-%02x%02x%02x%02x%02x%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     if (tf_member.id[0]) snprintf(client_id, sizeof(client_id), "tinyfax-member-%s", tf_member.id);
-    const esp_mqtt_client_config_t mqtt = {
+    esp_mqtt_client_config_t mqtt = {
         .broker.address.uri = "mqtts://mqtt.flespi.io:8883",
         .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
         .credentials.client_id = client_id,
@@ -340,6 +362,12 @@ void app_main(void)
         .network.timeout_ms = 5000,
         .network.reconnect_timeout_ms = 3000,
     };
+#ifdef TINYFAX_P21
+    char management_id[64];
+    snprintf(management_id, sizeof(management_id), "tinyfax-management-%s", tf_member.id);
+    mqtt.credentials.client_id = management_id;
+    mqtt.session.disable_clean_session = false;
+#endif
     esp_mqtt_client_handle_t client = esp_mqtt_client_init(&mqtt);
     ESP_ERROR_CHECK(client ? ESP_OK : ESP_ERR_NO_MEM);
     esp_mqtt5_connection_property_config_t session = {
@@ -353,6 +381,21 @@ void app_main(void)
     tf_receiver_start();
     if (!tf_member.id[0]) tf_directory_init();
     ESP_ERROR_CHECK(esp_mqtt_client_start(client));
+#ifdef TINYFAX_P21
+    mqtt.credentials.client_id = client_id;
+    mqtt.session.disable_clean_session = true;
+    mqtt.session.keepalive = 30;
+    job_client = esp_mqtt_client_init(&mqtt);
+    ESP_ERROR_CHECK(job_client ? ESP_OK : ESP_ERR_NO_MEM);
+    const esp_mqtt5_connection_property_config_t job_session = {
+        .session_expiry_interval = 48 * 60 * 60,
+        .maximum_packet_size = TF_JOB_MAX + 256,
+        .receive_maximum = 1,
+    };
+    ESP_ERROR_CHECK(esp_mqtt5_client_set_connect_property(job_client, &job_session));
+    ESP_ERROR_CHECK(esp_mqtt_client_register_event(job_client, ESP_EVENT_ANY_ID, job_event, NULL));
+    bool jobs_started = false;
+#endif
 
     for (;;) {
         if (tf_member.id[0]) {
@@ -363,6 +406,14 @@ void app_main(void)
         else tf_directory_tick();
 #ifdef TINYFAX_P21
         p21_diagnostics_tick(client);
+        bool ready = job_connection_ready(atomic_load(&diagnostics_online), p21_usb_ready());
+        if (ready != jobs_started) {
+            esp_err_t error = ready ? esp_mqtt_client_start(job_client) : esp_mqtt_client_stop(job_client);
+            if (error == ESP_OK) {
+                jobs_started = ready;
+                if (!ready) tf_member_mqtt_job_stopped();
+            }
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
 #else
         // The bench console can interrupt Wi-Fi while the board stays powered.

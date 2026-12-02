@@ -5,6 +5,19 @@ import { encodeFixtureJob, fixtureRaster } from '../secure-job.mjs';
 
 const text = value => new TextEncoder().encode(value);
 
+test('jobs expire after 48 hours and reject issuance that would overflow the deadline', async () => {
+    const { subtle } = crypto;
+    const signing = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const recipient = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const ids = Array.from({ length: 5 }, (_, i) => new Uint8Array(16).fill(i + 1));
+    const fields = { ids, issuedAt: 1700000000, signingKey: signing.privateKey, recipientKey: recipient.publicKey };
+    const job = await encodeFixtureJob(fields);
+    assert.equal(new DataView(job.buffer).getUint32(88), 1700172800);
+    assert(await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, signing.publicKey, job.slice(-64),
+        Buffer.concat([text('tinyfax/bench-job/v1/sign'), job.slice(0, -64)])));
+    await assert.rejects(encodeFixtureJob({ ...fields, issuedAt: 0xffffffff - 600 }), RangeError);
+});
+
 test('a secure fixture publication can be verified and decrypted by its recipient', async () => {
     const { subtle } = crypto;
     const signing = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
@@ -14,7 +27,7 @@ test('a secure fixture publication can be verified and decrypted by its recipien
     assert.equal(job.length, 263);
     assert.equal(Buffer.from(job.slice(0, 4)).toString('hex'), '54464a01');
     assert.deepEqual(job.slice(4, 84), new Uint8Array(Buffer.concat(ids)));
-    assert.equal(new DataView(job.buffer).getUint32(88), 1700000600);
+    assert.equal(new DataView(job.buffer).getUint32(88), 1700172800);
     const signed = Buffer.concat([text('tinyfax/bench-job/v1/sign'), job.slice(0, -64)]);
     assert(await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, signing.publicKey, job.slice(-64), signed));
     signed[signed.length - 1] ^= 1;

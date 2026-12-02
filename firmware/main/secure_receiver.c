@@ -1,6 +1,7 @@
 #include "secure_receiver.h"
 #ifdef TINYFAX_P21
 #include "p21_usb.h"
+#include "member_mqtt.h"
 #endif
 #include "bench_identity.h"
 #include "secure_job.h"
@@ -25,7 +26,8 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 
-#define REPLAY_CAP 32
+#include "replay_store.h"
+
 
 static const char *tag = "secure_job";
 static const uint8_t recipient[16] = {TF_BENCH_RECIPIENT};
@@ -38,13 +40,12 @@ static uint8_t private_key[32], public_key[65], approved[65];
 static bool signer_ready;
 static uint8_t directory_mode;
 
-struct replay_entry {
-    uint8_t sender[16];
-    uint8_t id[16];
-    uint32_t expiry;
-};
+static struct replay_entry replay[TF_REPLAY_CAP];
 
-static struct replay_entry replay[REPLAY_CAP];
+static void replay_slot_key(unsigned slot, char key[12])
+{
+    snprintf(key, 12, "replay-%02x", slot);
+}
 
 static void hex_encode(const uint8_t *bytes, size_t len, char *out)
 {
@@ -73,6 +74,14 @@ static bool blob_exists(const char *name, void *value, size_t size)
     return true;
 }
 
+static bool load_replay_slot(void *context, unsigned slot, struct replay_entry *entry)
+{
+    (void)context;
+    char key[12];
+    replay_slot_key(slot, key);
+    return blob_exists(key, entry, sizeof(*entry));
+}
+
 void tf_receiver_start(void)
 {
     lock = xSemaphoreCreateMutex();
@@ -88,31 +97,28 @@ void tf_receiver_start(void)
     memcpy(public_key, identity + 32, sizeof(public_key));
     explicit_bzero(identity, sizeof(identity));
     signer_ready = blob_exists("signer", approved, sizeof(approved));
-    blob_exists("replay", replay, sizeof(replay));
+    blob_exists("replay", replay, TF_LEGACY_REPLAY_CAP * sizeof(*replay));
+    replay_restore(replay, replay, load_replay_slot, NULL);
     blob_exists("directory", &directory_mode, sizeof(directory_mode));
+}
+
+static bool persist_replay(void *context, unsigned slot, const struct replay_entry *entry)
+{
+    (void)context;
+    char key[12];
+    replay_slot_key(slot, key);
+    return nvs_set_blob(storage, key, entry, sizeof(*entry)) == ESP_OK && nvs_commit(storage) == ESP_OK;
 }
 
 static const char *record_job(const struct tf_job *job, uint32_t now)
 {
-    int slot = -1;
-    for (int i = 0; i < REPLAY_CAP; i++) {
-        if (replay[i].expiry <= now) {
-            if (slot < 0) slot = i;
-        } else if (!memcmp(job->sender, replay[i].sender, 16) && !memcmp(job->id, replay[i].id, 16)) {
-            return "duplicate";
-        }
+    switch (replay_record(replay, job->sender, job->id, job->expiry, now, persist_replay, NULL)) {
+    case TF_REPLAY_ACCEPTED: return NULL;
+    case TF_REPLAY_DUPLICATE: return "duplicate";
+    case TF_REPLAY_FULL: return "replay store full";
+    case TF_REPLAY_STORAGE: return "replay storage";
     }
-    if (slot < 0) return "replay store full";
-    struct replay_entry previous = replay[slot];
-    struct replay_entry *entry = &replay[slot];
-    memcpy(entry->sender, job->sender, 16);
-    memcpy(entry->id, job->id, 16);
-    entry->expiry = job->expiry;
-    if (nvs_set_blob(storage, "replay", replay, sizeof(replay)) != ESP_OK || nvs_commit(storage) != ESP_OK) {
-        *entry = previous;
-        return "replay storage";
-    }
-    return NULL;
+    return "replay storage";
 }
 
 bool tf_receiver_directory_mode(void)
@@ -257,9 +263,11 @@ bool tf_receiver_accept_print(const struct tf_job *job)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     uint32_t now = time(NULL);
-    bool accepted = job->expiry > now && !record_job(job, now);
+    const char *error = job->expiry > now ? record_job(job, now) : "expiry";
+    if (error && !strcmp(error, "replay storage"))
+        tf_member_mqtt_retry_job();
     xSemaphoreGive(lock);
-    return accepted;
+    return !error;
 }
 #endif
 
@@ -285,8 +293,11 @@ static void receive_job(const uint8_t *data, size_t len, const uint8_t *expected
 #ifdef TINYFAX_P21
     if (!error) {
         if (p21_usb_enqueue(&job)) job.preview_raster = NULL;
-        else error = "print-queue-unavailable";
-    }
+        else {
+            error = "print-queue-unavailable";
+            tf_member_mqtt_retry_job();
+        }
+    } else if (!strcmp(error, "memory")) tf_member_mqtt_retry_job();
 #else
     if (!error) error = record_job(&job, now);
 #endif

@@ -1,4 +1,4 @@
-import { encodeFixtureJob } from './secure-job.mjs';
+import { encodeFixtureJob, JOB_VALIDITY_SECONDS } from './secure-job.mjs';
 import { mountEditor } from './editor.mjs';
 import { getSigningPair, requestResult } from './sender.js';
 
@@ -408,7 +408,7 @@ get('send-compose').addEventListener('click', async () => {
                 issuedAt: Math.floor(Date.now() / 1000), signingKey: (await getSigningPair(signingScope())).privateKey,
                 recipientKey: entry.key, raster: packed,
             });
-            await withBroker(secret, client => client.publishAsync(identity === bench ? `${base}/inbox/${recipient}/from/${sender}` : `${base}/to/${recipient}`, publication, { qos: 1, retain: false }));
+            await withBroker(secret, client => client.publishAsync(identity === bench ? `${base}/inbox/${recipient}/from/${sender}` : `${base}/to/${recipient}`, publication, { qos: 1, retain: false, properties: { messageExpiryInterval: JOB_VALIDITY_SECONDS } }));
             return [entry.name, true];
         } catch { return [entry.name, false]; }
     }));

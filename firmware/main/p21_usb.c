@@ -16,7 +16,7 @@
 static const char *tag = "p21_usb";
 static QueueHandle_t arrivals;
 static SemaphoreHandle_t queue_lock;
-static bool available;
+static bool available, submitting;
 static unsigned completed, interrupted, declined;
 static const char *latest = "none";
 static struct tf_job waiting[2];
@@ -62,11 +62,28 @@ static void set_available(bool ready)
     xSemaphoreGive(queue_lock);
 }
 
+bool p21_usb_ready(void)
+{
+    xSemaphoreTake(queue_lock, portMAX_DELAY);
+    bool ready = available;
+    xSemaphoreGive(queue_lock);
+    return ready;
+}
+
+bool p21_usb_busy(void)
+{
+    xSemaphoreTake(queue_lock, portMAX_DELAY);
+    bool busy = submitting || depth != 0;
+    xSemaphoreGive(queue_lock);
+    return busy;
+}
+
 static bool take_job(struct tf_job *job)
 {
     xSemaphoreTake(queue_lock, portMAX_DELAY);
     bool found = available && depth;
     if (found) {
+        submitting = true;
         *job = waiting[0];
         queued_bytes -= job->preview_length;
         memmove(waiting, waiting + 1, --depth * sizeof(*waiting));
@@ -92,6 +109,7 @@ static void report_submission(bool accepted, bool ok)
     if (!accepted) ++declined;
     else if (ok) ++completed;
     else ++interrupted;
+    submitting = false;
     latest = !accepted ? "declined" : ok ? "usb_submission_complete" : "usb_submission_interrupted";
     xSemaphoreGive(queue_lock);
 }

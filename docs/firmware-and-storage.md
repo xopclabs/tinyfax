@@ -16,7 +16,9 @@ The intended logical storage domains are:
 | Firmware A/B | Two executable app images | Only inactive slot overwritten during OTA |
 | OTA selection data | Boot choice and rollback state | Managed by ESP-IDF OTA |
 
-Separate NVS areas for identity and mutable settings, plus a small filesystem/partition for print state, were proposed. The exact layout, encryption-at-rest policy and NVS initialization strategy are open. Plain NVS is not protection against physical flash extraction. A full flash erase can destroy the permanent decryption key and invalidate broker-queued ciphertext; there is no agreed key recovery/backup procedure.
+Separate NVS areas for identity and mutable settings, plus a small filesystem/partition for print state, were proposed. The exact layout, encryption-at-rest policy and NVS initialization strategy are open. The replay store supports 64 live records and writes one NVS slot per acceptance. It loads the previous replay blob as a baseline and overlays individual slots. Raster contents are not part of those records. Firmware that reads only the old blob also rejects the new 48-hour envelope lifetime. Roll back the sender and receiver together; the old receiver will not print these envelopes.
+
+Plain NVS is not protection against physical flash extraction. A full flash erase can destroy the permanent decryption key and invalidate broker-queued ciphertext; there is no agreed key recovery/backup procedure.
 
 ## Application OTA
 

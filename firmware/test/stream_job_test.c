@@ -40,7 +40,8 @@ static void usb_wait(void *ctx, unsigned ms) { (void)ctx; (void)ms; }
 
 int main(int argc, char **argv)
 {
-    assert(argc == 2);
+    assert(argc == 2 || argc == 3);
+    const uint32_t duration = 48 * 60 * 60;
     FILE *fixture = fopen(argv[1], "rb");
     assert(fixture);
     uint8_t point[65], key[32], ids[4][16];
@@ -53,6 +54,13 @@ int main(int argc, char **argv)
     struct job_spool spool = {.context = flash, .storage_size = sizeof(flash), .tail = tail,
         .tail_size = sizeof(tail), .write = write_flash, .read = read_flash};
     const struct p21_transport usb = {.write = usb_write, .wait = usb_wait};
+    if (argc == 3) {
+        struct tf_job job = {0};
+        assert(job_spool_begin(&spool, size));
+        assert(job_spool_append(&spool, 0, wire, size));
+        assert(!strcmp(tf_verify_spooled_job(&spool, 1700000001, ids[1], ids[3], ids[0], ids[2], point, key, &job), "expiry"));
+        return 0;
+    }
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         struct tf_job job = {0};
         assert(job_spool_begin(&spool, size));
@@ -62,7 +70,8 @@ int main(int argc, char **argv)
             assert(job_spool_append(&spool, offset, wire + offset, length));
             offset += length;
         }
-        const char *error = tf_verify_spooled_job(&spool, 1700000000, ids[1], ids[3], ids[0], ids[2], point, key, &job);
+        assert(!strcmp(tf_verify_spooled_job(&spool, 1700000000 + duration, ids[1], ids[3], ids[0], ids[2], point, key, &job), "expiry"));
+        const char *error = tf_verify_spooled_job(&spool, 1700000000 + duration - 1, ids[1], ids[3], ids[0], ids[2], point, key, &job);
         assert((error == NULL) == (attempt == 1));
         if (!error) assert(p21_submit_stream(&usb, tf_spooled_job_read, &job, job.height));
         assert(usb_bytes == (attempt ? 41 + 65520 + 7 : 0));

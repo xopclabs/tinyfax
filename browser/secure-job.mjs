@@ -18,11 +18,13 @@ export function fixtureRaster() {
     return Uint8Array.of(0, 8, 0, 8, 0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81);
 }
 
+export const JOB_VALIDITY_SECONDS = 48 * 60 * 60;
+
 export async function encodeFixtureJob({ ids, issuedAt, signingKey, recipientKey, raster = fixtureRaster() }) {
     if (ids.length !== 5 || ids.some(id => !(id instanceof Uint8Array) || id.length !== 16)) {
         throw new TypeError('Expected five 16-byte identifiers');
     }
-    if (!Number.isInteger(issuedAt) || issuedAt < 0 || issuedAt > 0xffffffff - 600) {
+    if (!Number.isInteger(issuedAt) || issuedAt < 0 || issuedAt > 0xffffffff - JOB_VALIDITY_SECONDS) {
         throw new RangeError('Invalid job issuance time');
     }
     const { subtle } = crypto;
@@ -36,7 +38,7 @@ export async function encodeFixtureJob({ ids, issuedAt, signingKey, recipientKey
     header.set(join(...ids), 4);
     const fields = new DataView(header.buffer);
     fields.setUint32(84, issuedAt);
-    fields.setUint32(88, issuedAt + 600);
+    fields.setUint32(88, issuedAt + JOB_VALIDITY_SECONDS);
     header.set(new Uint8Array(await subtle.exportKey('raw', ephemeral.publicKey)), 92);
     header.set(nonce, 157);
     fields.setUint16(169, raster.length);

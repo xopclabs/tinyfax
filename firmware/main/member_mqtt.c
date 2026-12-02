@@ -1,4 +1,5 @@
 #include "member_mqtt.h"
+#include "job_authorization.h"
 #include "member_config.h"
 #include "secure_job.h"
 #include "secure_receiver.h"
@@ -30,7 +31,7 @@ static struct member_entry {
     bool used, listed, approved;
     uint8_t id[16];
     size_t count;
-    struct directory_key { uint8_t id[16], point[65]; } *keys;
+    struct directory_key *keys;
 } *directory;
 static struct {
     uint8_t *data;
@@ -45,6 +46,17 @@ static bool staging;
 static int spool_packet;
 static int64_t spool_deadline;
 static atomic_bool spool_owned;
+static atomic_bool job_needs_redelivery;
+
+bool tf_member_mqtt_job_needs_redelivery(void)
+{
+    return atomic_load(&job_needs_redelivery);
+}
+
+void tf_member_mqtt_retry_job(void)
+{
+    atomic_store(&job_needs_redelivery, true);
+}
 static _Atomic(const char *) spool_status = "idle";
 
 const char *tf_member_mqtt_spool_status(void)
@@ -84,15 +96,9 @@ bool tf_member_mqtt_accept_print(const struct tf_job *job)
     xSemaphoreTake(lock, portMAX_DELAY);
     bool accepted = false;
     struct member_entry *sender = membership_ready ? entry_for(job->sender, false) : NULL;
-    if (sender && sender->listed && sender->approved) {
-        for (size_t i = 0; i < sender->count; ++i) {
-            if (!memcmp(job->signer, sender->keys[i].id, sizeof(job->signer)) &&
-                !memcmp(job->signing_point, sender->keys[i].point, sizeof(job->signing_point))) {
-                accepted = tf_receiver_accept_print(job);
-                break;
-            }
-        }
-    }
+    if (sender && job_signer_current(membership_ready, sender->listed, sender->approved,
+                                    sender->keys, sender->count, job->signer, job->signing_point))
+        accepted = tf_receiver_accept_print(job);
     xSemaphoreGive(lock);
     return accepted;
 }
@@ -227,6 +233,7 @@ static void tick_spool(void)
                                                      sender->keys[i].id, sender->keys[i].point);
         atomic_store(&spool_status, error ? error : "queued");
         if (error) {
+            if (!strcmp(error, "print-queue-unavailable")) atomic_store(&job_needs_redelivery, true);
             tf_member_mqtt_release_spool();
             reject(NULL, 0, error);
         }
@@ -255,14 +262,19 @@ void tf_member_mqtt_tick(void)
     xSemaphoreGive(lock);
 }
 
-static void receive(esp_mqtt_event_handle_t event)
+static void receive(esp_mqtt_event_handle_t event, bool jobs, bool directory_updates)
 {
     bool first = event->current_data_offset == 0;
 #ifdef TINYFAX_P21
-    if (first && matches(event, inbox) && event->data_len != event->total_data_len) {
-        if (staging || pending.data || atomic_load(&spool_owned) || event->retain ||
-            event->total_data_len < 255 || event->total_data_len > TF_JOB_MAX) return;
+    if (jobs && first && matches(event, inbox)) atomic_store(&job_needs_redelivery, false);
+    if (jobs && first && matches(event, inbox) && event->data_len != event->total_data_len) {
+        if (event->retain || event->total_data_len < 255 || event->total_data_len > TF_JOB_MAX) return;
+        if (staging || pending.data || atomic_load(&spool_owned)) {
+            atomic_store(&job_needs_redelivery, true);
+            return;
+        }
         if (job_spool_flash_begin(&spool, event->total_data_len) != ESP_OK) {
+            atomic_store(&job_needs_redelivery, true);
             atomic_store(&spool_status, "spool-erase-failed");
             return;
         }
@@ -271,10 +283,11 @@ static void receive(esp_mqtt_event_handle_t event)
         spool_packet = event->msg_id;
         spool_deadline = esp_timer_get_time() + 5000000;
     }
-    if (staging && (!first || matches(event, inbox)) && !job_spool_complete(&spool) &&
+    if (jobs && staging && (!first || matches(event, inbox)) && !job_spool_complete(&spool) &&
         event->msg_id == spool_packet && event->total_data_len == spool.length &&
         event->current_data_offset == spool.used && event->data_len > 0) {
         if (!job_spool_append(&spool, event->current_data_offset, event->data, event->data_len)) {
+            atomic_store(&job_needs_redelivery, true);
             atomic_store(&spool_status, "spool-write-failed");
             staging = false;
         }
@@ -282,7 +295,7 @@ static void receive(esp_mqtt_event_handle_t event)
         return;
     }
 #endif
-    if (first && matches(event, inbox)) {
+    if (jobs && first && matches(event, inbox)) {
 #ifdef TINYFAX_P21
         if (staging || event->data_len != event->total_data_len) return;
 #endif
@@ -294,6 +307,9 @@ static void receive(esp_mqtt_event_handle_t event)
         if (event->data_len == event->total_data_len && process((const uint8_t *)event->data, event->data_len)) return;
         pending.data = malloc(event->total_data_len);
         if (!pending.data) {
+#ifdef TINYFAX_P21
+            atomic_store(&job_needs_redelivery, true);
+#endif
             reject((const uint8_t *)event->data, event->data_len, "memory");
             return;
         }
@@ -301,7 +317,7 @@ static void receive(esp_mqtt_event_handle_t event)
         pending.packet = event->msg_id;
         pending.deadline = esp_timer_get_time() + 5000000;
     }
-    if (pending.data && pending.used < pending.length && pending.packet == event->msg_id &&
+    if (jobs && pending.data && pending.used < pending.length && pending.packet == event->msg_id &&
         event->total_data_len == pending.length && event->current_data_offset == pending.used &&
         event->data_len > 0 && event->data_len <= pending.length - pending.used) {
         memcpy(pending.data + pending.used, event->data, event->data_len);
@@ -309,7 +325,7 @@ static void receive(esp_mqtt_event_handle_t event)
         tick_locked();
         return;
     }
-    if (!first || !generation || !event->property || event->property->subscribe_id != generation) return;
+    if (!directory_updates || !first || !generation || !event->property || event->property->subscribe_id != generation) return;
     bool is_members = matches(event, members);
     size_t prefix = strlen(signing);
     struct member_entry *entry = NULL;
@@ -340,7 +356,9 @@ static void connected(esp_mqtt_event_handle_t event)
     snprintf(signing, sizeof(signing), "%s/signing/", tf_member.root);
     snprintf(filter, sizeof(filter), "%s/signing/+", tf_member.root);
     snprintf(encryption, sizeof(encryption), "%s/encryption/%s", tf_member.root, tf_member.id);
+#ifndef TINYFAX_P21
     if (!event->session_present) esp_mqtt_client_subscribe_single(event->client, inbox, 1);
+#endif
     generation = tf_receiver_next_lookup();
     if (generation) {
         esp_mqtt5_subscribe_property_config_t properties = {.subscribe_id = generation};
@@ -374,15 +392,53 @@ void tf_member_mqtt_event(esp_mqtt_event_handle_t event)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     if (event->event_id == MQTT_EVENT_CONNECTED || event->event_id == MQTT_EVENT_DISCONNECTED) {
-        clear_pending();
 #ifdef TINYFAX_P21
+        if (staging || pending.data) tf_member_mqtt_retry_job();
         staging = false;
 #endif
+        clear_pending();
         membership_ready = false;
         generation = 0;
         for (size_t i = 0; i < MEMBER_LIMIT; ++i) free(directory[i].keys);
         memset(directory, 0, MEMBER_LIMIT * sizeof(*directory));
         if (event->event_id == MQTT_EVENT_CONNECTED) connected(event);
-    } else if (event->event_id == MQTT_EVENT_DATA) receive(event);
+    } else if (event->event_id == MQTT_EVENT_DATA) {
+#ifdef TINYFAX_P21
+        receive(event, false, true);
+#else
+        receive(event, true, true);
+#endif
+    }
     xSemaphoreGive(lock);
 }
+
+#ifdef TINYFAX_P21
+bool tf_member_mqtt_job_pending(void)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool active = staging || pending.data != NULL;
+    xSemaphoreGive(lock);
+    return active;
+}
+
+void tf_member_mqtt_job_stopped(void)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    clear_pending();
+    staging = false;
+    xSemaphoreGive(lock);
+}
+
+void tf_member_mqtt_job_event(esp_mqtt_event_handle_t event)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (event->event_id == MQTT_EVENT_CONNECTED) {
+        atomic_store(&job_needs_redelivery, false);
+        if (!event->session_present) esp_mqtt_client_subscribe_single(event->client, inbox, 1);
+    } else if (event->event_id == MQTT_EVENT_DISCONNECTED) {
+        clear_pending();
+        staging = false;
+    } else if (event->event_id == MQTT_EVENT_DATA) receive(event, true, false);
+    xSemaphoreGive(lock);
+}
+#endif

@@ -34,8 +34,10 @@ The ACL permits a browser credential to publish to every inbox. The receiver doe
 
 ## Delivery and failure
 
-Browser clients use clean sessions. The printer uses a stable client ID and requests a 600-second session expiry. On a new session it subscribes to its inbox at QoS 1. On a resumed session it keeps the existing inbox subscription. On connection it refreshes the member directory and signing keys before authorizing jobs. Enrollment requests use QoS 0. Job publications use QoS 1 and are not retained.
+Browser clients use clean sessions. Enrollment requests use QoS 0. Job publications use QoS 1 and are not retained.
 
-An offline printer can receive queued work only if its inbox subscription already exists and the broker still has its session and message. The browser does not set MQTT message expiry on job publications. The receiver enforces the signed job's 600-second validity window after delivery. Session expiry and the signed validity window are separate limits. Broker quotas and outage behavior still need qualification. A newly provisioned printer that has never subscribed has no offline inbox.
+The P21 build keeps device management and directory updates on a separate connection. Its persistent inbox uses a stable client ID and connects only while the P21 is ready. It subscribes to the inbox on a new session and retains the subscription on resume. The receiver checks the current directory before accepting jobs. The job connection requests one unacknowledged publication at a time and delays PUBACK while the appliance processes it.
+
+The inbox session requests 48 hours after disconnect. The browser sets MQTT message expiry and signed validity to 48 hours after sending. These are separate limits. Queued delivery requires an established subscription and a broker that still holds both the session and the message. Broker quotas apply. A newly provisioned printer that has never subscribed has no offline inbox.
 
 PUBACK confirms broker handling, not receiver acceptance or printing. QoS 1 may redeliver work, so the receiver checks persistent replay state. Sending requires neither the sender's printer nor a browser connection to the recipient's local network. See [identity and cryptography](identity.md) for the broker trust boundary and [print jobs](print-jobs.md) for what acceptance means.

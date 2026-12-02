@@ -50,6 +50,13 @@ static uint32_t be32(const uint8_t *p)
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
+static bool valid_expiry(uint32_t issued, uint32_t expiry, uint32_t now)
+{
+    if (expiry <= now || expiry <= issued) return false;
+    uint32_t duration = expiry - issued;
+    return duration == 48u * 60u * 60u && expiry - now <= duration;
+}
+
 static unsigned be16(const uint8_t *p)
 {
     return (unsigned)p[0] << 8 | p[1];
@@ -74,7 +81,7 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
     if (memcmp(data + 20, recipient, 16) || memcmp(data + 52, recipient_key, 16)) return "recipient";
     if (memcmp(data + 4, sender, 16) || memcmp(data + 36, signer, 16)) return "authorization";
     uint32_t issued = be32(data + 84), expiry = be32(data + 88);
-    if (expiry <= now || expiry <= issued || expiry - issued != 600 || expiry - now > 600) return "expiry";
+    if (!valid_expiry(issued, expiry, now)) return "expiry";
 
     const char *error = "signature";
     uint8_t digest[32], secret[32], prk[32], aes_key[32];
@@ -189,7 +196,7 @@ const char *tf_verify_spooled_job(const struct job_spool *spool, uint32_t now,
     if (memcmp(header + 20, recipient, 16) || memcmp(header + 52, recipient_key, 16)) return "recipient";
     if (memcmp(header + 4, sender, 16) || memcmp(header + 36, signer, 16)) return "authorization";
     uint32_t issued = be32(header + 84), expiry = be32(header + 88);
-    if (expiry <= now || expiry <= issued || expiry - issued != 600 || expiry - now > 600) return "expiry";
+    if (!valid_expiry(issued, expiry, now)) return "expiry";
     memcpy(expand, aes_info, sizeof(expand) - 1);
     expand[sizeof(expand) - 1] = 1;
     const uint8_t *nonce = header + 157;

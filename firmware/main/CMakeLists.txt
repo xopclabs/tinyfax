@@ -1,7 +1,7 @@
 if(TINYFAX_P21)
     set(p21_sources p21_usb.c p21_protocol.c job_spool.c job_spool_flash.c)
 endif()
-idf_component_register(SRCS ${p21_sources} "main.c" "firmware_update.c" "firmware_upload_manifest.c" "firmware_download.c" "member_config.c" "member_mqtt.c" "member_enrollment.c" "member_settings.c" "hotspot_dns.c" "secure_job.c" "secure_receiver.c" "secure_directory.c" PRIV_REQUIRES usb app_update bootloader_support esp_app_format esp_driver_usb_serial_jtag esp_http_client esp_partition esp_event esp_netif esp_hw_support esp_http_server esp_timer esp_wifi json lwip mbedtls mqtt nvs_flash)
+idf_component_register(SRCS ${p21_sources} "main.c" "firmware_update.c" "firmware_upload_manifest.c" "firmware_download.c" "member_config.c" "member_mqtt.c" "member_enrollment.c" "member_settings.c" "hotspot_dns.c" "secure_job.c" "secure_receiver.c" "replay_store.c" "secure_directory.c" PRIV_REQUIRES usb app_update bootloader_support esp_app_format esp_driver_usb_serial_jtag esp_http_client esp_partition esp_event esp_netif esp_hw_support esp_http_server esp_timer esp_wifi json lwip mbedtls mqtt nvs_flash)
 set(sender_dir "${CMAKE_CURRENT_LIST_DIR}/../../browser")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sender_dir}/index.html" "${CMAKE_CURRENT_LIST_DIR}/local_settings.html")
 file(READ "${sender_dir}/index.html" local_page)
