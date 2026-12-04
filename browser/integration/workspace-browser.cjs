@@ -338,6 +338,14 @@ async function run() {
         }
         assert.equal(received.size, 2);
         assert(published.every(({ payload }) => payload[3] === 1));
+        const [upgraded, legacy] = receivers.keys();
+        await evaluate(`document.documentElement.dataset.printDensity = ${JSON.stringify(upgraded)}`);
+        await click('#send-compose');
+        await waitFor(`!document.querySelector('#send-compose').disabled`);
+        const rollout = new Map(published.slice(2).map(({ topic, payload }) => [topic.split('/').at(-3), payload]));
+        assert.equal(rollout.get(upgraded)[3], 2);
+        assert.equal(rollout.get(upgraded)[171], 0);
+        assert.equal(rollout.get(legacy)[3], 1);
         await evaluate(`document.documentElement.dataset.printDensity = 'enabled'`);
         const checkDensity = async expected => {
             const previous = published.length;

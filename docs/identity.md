@@ -38,7 +38,7 @@ The encoder is [`encodeFixtureJob`](../browser/secure-job.mjs) and the matching 
 | 171 | Version 2 only: P21 density byte, either `0` or `4` |
 | 171 (v1), 172 (v2) | Ciphertext, 16-byte GCM tag, then 64-byte signature |
 
-Both versions authenticate the full header with the same signature and encryption domains. Version 1 jobs use density 0. Keep the Pages build on version 1 until all recipients support version 2. Once receivers are updated, set `TINYFAX_ENABLE_PRINT_DENSITY=1` when building the sender to enable version 2.
+Both versions authenticate the full header with the same signature and encryption domains. Version 1 jobs use density 0. Set the Pages repository variable `TINYFAX_PRINT_DENSITY_RECIPIENTS` to a space-separated list of member IDs with updated receivers. The sender uses version 1 for everyone else. Once all receivers are updated, `TINYFAX_ENABLE_PRINT_DENSITY=1` enables version 2 for every recipient in a sender build.
 
 The recipient checks directory membership, the local recipient and key IDs, the validity window, the sender's approved signing key, the signature, and AES-GCM authentication. It validates the decrypted raster before accepting it. The replay ledger holds 32 unexpired sender and job ID pairs in NVS. It fails closed if no slot is available or the write fails. See [print jobs](print-jobs.md) for the acceptance boundary.
 

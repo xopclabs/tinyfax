@@ -26,6 +26,8 @@ jobs:
       - run: node --test
         working-directory: browser
       - run: node browser/build-pages.cjs "$RUNNER_TEMP/tinyfax-pages"
+        env:
+          TINYFAX_PRINT_DENSITY_RECIPIENTS: ${{ vars.TINYFAX_PRINT_DENSITY_RECIPIENTS }}
       - uses: actions/upload-pages-artifact@v4
         with:
           path: ${{ runner.temp }}/tinyfax-pages

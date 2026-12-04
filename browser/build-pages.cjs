@@ -13,9 +13,11 @@ const fontDirectory = printFontDirectory();
 const entry = readFileSync(join(__dirname, 'index.html'), 'utf8');
 const hosted = entry.replace(/<div id="bench-setup" hidden>[\s\S]*?<\/div>/, '');
 if (hosted === entry) throw Error('Bench setup could not be removed from the Pages entry');
-const enableDensity = process.env.TINYFAX_ENABLE_PRINT_DENSITY === '1';
-writeFileSync(join(target, 'index.html'), enableDensity
-    ? hosted.replace('<html lang="en">', '<html lang="en" data-print-density="enabled">')
+const densityRecipients = (process.env.TINYFAX_PRINT_DENSITY_RECIPIENTS ?? '').trim().split(/\s+/).filter(Boolean);
+if (densityRecipients.some(id => !/^[0-9a-f]{32}$/.test(id))) throw Error('Invalid density recipient ID');
+const density = process.env.TINYFAX_ENABLE_PRINT_DENSITY === '1' ? 'enabled' : densityRecipients.join(' ');
+writeFileSync(join(target, 'index.html'), density
+    ? hosted.replace('<html lang="en">', `<html lang="en" data-print-density="${density}">`)
     : hosted);
 for (const name of assets) copyFileSync(join(__dirname, name), join(target, name));
 for (const name of [...fonts, license]) copyFileSync(join(fontDirectory, name), join(target, name));

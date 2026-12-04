@@ -414,7 +414,9 @@ get('send-compose').addEventListener('click', async () => {
     const { root: base, member: sender, signer } = identity;
     const snapshot = [...selection].map(id => [id, recipients.get(id)]);
     const packed = raster;
-    const density = document.documentElement.dataset.printDensity === 'enabled' ? draftDensity : undefined;
+    const densityRollout = document.documentElement.dataset.printDensity;
+    const densityRecipients = new Set(densityRollout?.split(' '));
+    const selectedDensity = draftDensity;
     const secret = credential;
     const status = get('compose-status');
     sending = true;
@@ -426,7 +428,8 @@ get('send-compose').addEventListener('click', async () => {
             const publication = await encodeFixtureJob({
                 ids: [sender, recipient, signer, entry.keyId, id].map(fromHex),
                 issuedAt: Math.floor(Date.now() / 1000), signingKey: (await getSigningPair(signingScope())).privateKey,
-                recipientKey: entry.key, raster: packed, density,
+                recipientKey: entry.key, raster: packed,
+                density: densityRollout === 'enabled' || densityRecipients.has(recipient) ? selectedDensity : undefined,
             });
             await withBroker(secret, client => client.publishAsync(identity === bench ? `${base}/inbox/${recipient}/from/${sender}` : `${base}/to/${recipient}`, publication, { qos: 1, retain: false, properties: { messageExpiryInterval: JOB_VALIDITY_SECONDS } }));
             return [entry.name, true];
