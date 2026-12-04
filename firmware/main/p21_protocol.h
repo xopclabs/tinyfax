@@ -13,6 +13,6 @@ struct p21_transport {
 };
 
 typedef bool (*p21_read_rows)(void *context, size_t offset, void *out, size_t length);
-bool p21_submit_stream(const struct p21_transport *usb, p21_read_rows read, void *context, uint16_t height);
-bool p21_submit(const struct p21_transport *usb, const uint8_t *rows, uint16_t height);
+bool p21_submit_stream(const struct p21_transport *usb, p21_read_rows read, void *context, uint16_t height, uint8_t density);
+bool p21_submit(const struct p21_transport *usb, const uint8_t *rows, uint16_t height, uint8_t density);
 bool p21_keepalive(const struct p21_transport *usb);

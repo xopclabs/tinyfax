@@ -9,7 +9,8 @@ const raster = new Uint8Array(4 + 48 * 1365);
 new DataView(raster.buffer).setUint16(0, 384);
 new DataView(raster.buffer).setUint16(2, 1365);
 for (let i = 4; i < raster.length; ++i) raster[i] = i % 251;
-const wire = await encodeFixtureJob({ ids, issuedAt: 1700000000, signingKey: signing.privateKey, recipientKey: recipient.publicKey, raster });
+const wire = await encodeFixtureJob({ ids, issuedAt: 1700000000, signingKey: signing.privateKey, recipientKey: recipient.publicKey, raster,
+    density: process.argv[3] === 'density' ? 4 : undefined });
 if (process.argv[3] === 'legacy') {
     new DataView(wire.buffer, wire.byteOffset).setUint32(88, 1700000600);
     const body = wire.subarray(0, wire.length - 64);

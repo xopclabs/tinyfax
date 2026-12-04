@@ -75,9 +75,13 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
                          const uint8_t signing_public[65], const uint8_t private_key[32],
                          struct tf_job *out)
 {
-    if (len < 255 || len > TF_JOB_MAX || memcmp(data, "TFJ\x01", 4)) return "envelope";
+    if (len < 255 || len > TF_JOB_MAX) return "envelope";
+    size_t header_size = tf_job_header_size(data);
+    if (!header_size) return "envelope";
     unsigned raster_len = be16(data + 169);
-    if (raster_len < 4 || len != 171 + raster_len + 16 + 64) return "length";
+    if (raster_len < 4 || len != header_size + raster_len + 16 + 64) return "length";
+    uint8_t density = header_size == TF_JOB_HEADER_V2 ? data[TF_JOB_HEADER_V1] : 0;
+    if (density != 0 && density != 4) return "density";
     if (memcmp(data + 20, recipient, 16) || memcmp(data + 52, recipient_key, 16)) return "recipient";
     if (memcmp(data + 4, sender, 16) || memcmp(data + 36, signer, 16)) return "authorization";
     uint32_t issued = be32(data + 84), expiry = be32(data + 88);
@@ -129,8 +133,8 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
         mbedtls_md_hmac(sha256, nonce, 12, secret, sizeof(secret), prk) ||
         mbedtls_md_hmac(sha256, prk, sizeof(prk), expand, sizeof(expand), aes_key) ||
         mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, aes_key, 256) ||
-        mbedtls_gcm_auth_decrypt(&gcm, raster_len, nonce, 12, data, 171,
-                                data + 171 + raster_len, 16, data + 171, raster)) goto cleanup;
+        mbedtls_gcm_auth_decrypt(&gcm, raster_len, nonce, 12, data, header_size,
+                                data + header_size + raster_len, 16, data + header_size, raster)) goto cleanup;
 
 #ifdef TINYFAX_USB_PREVIEW
     tf_preview_stage(data + 68, "decrypted");
@@ -149,6 +153,7 @@ const char *tf_verify_job(const uint8_t *data, size_t len, uint32_t now,
     memcpy(out->sender, data + 4, 16);
     memcpy(out->id, data + 68, 16);
     out->expiry = expiry;
+    out->density = density;
     error = NULL;
 #ifdef TINYFAX_USB_PREVIEW
     tf_preview_stage(data + 68, "raster");
@@ -188,11 +193,17 @@ const char *tf_verify_spooled_job(const struct job_spool *spool, uint32_t now,
                                  const uint8_t signing_public[65], const uint8_t private_key[32],
                                  struct tf_job *out)
 {
-    uint8_t header[171], signature[64], digest[32], secret[32], prk[32], key[32], tag[16], expected[16];
+    uint8_t header[TF_JOB_HEADER_V2], signature[64], digest[32], secret[32], prk[32], key[32], tag[16], expected[16];
     uint8_t input[512], plain[512], extra[16], expand[sizeof(aes_info)];
-    if (!job_spool_read(spool, 0, header, sizeof(header)) || memcmp(header, "TFJ\x01", 4)) return "envelope";
+    if (!job_spool_read(spool, 0, header, TF_JOB_HEADER_V1)) return "envelope";
+    size_t header_size = tf_job_header_size(header);
+    if (!header_size) return "envelope";
     size_t bytes = be16(header + 169);
-    if (bytes < 4 || spool->length != sizeof(header) + bytes + 16 + 64) return "length";
+    if (bytes < 4 || spool->length != header_size + bytes + 16 + 64) return "length";
+    uint8_t density = 0;
+    if (header_size == TF_JOB_HEADER_V2 && !job_spool_read(spool, TF_JOB_HEADER_V1, &density, 1)) return "length";
+    if (density != 0 && density != 4) return "density";
+    header[TF_JOB_HEADER_V1] = density;
     if (memcmp(header + 20, recipient, 16) || memcmp(header + 52, recipient_key, 16)) return "recipient";
     if (memcmp(header + 4, sender, 16) || memcmp(header + 36, signer, 16)) return "authorization";
     uint32_t issued = be32(header + 84), expiry = be32(header + 88);
@@ -232,12 +243,12 @@ const char *tf_verify_spooled_job(const struct job_spool *spool, uint32_t now,
         mbedtls_mpi_write_binary(&s, secret, sizeof(secret)) || mbedtls_md_hmac(sha256, nonce, 12, secret, 32, prk) ||
         mbedtls_md_hmac(sha256, prk, 32, expand, sizeof(expand), key) ||
         mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256) ||
-        mbedtls_gcm_starts(&gcm, MBEDTLS_GCM_DECRYPT, nonce, 12) || mbedtls_gcm_update_ad(&gcm, header, sizeof(header))) goto done;
+        mbedtls_gcm_starts(&gcm, MBEDTLS_GCM_DECRYPT, nonce, 12) || mbedtls_gcm_update_ad(&gcm, header, header_size)) goto done;
     unsigned width = 0, height = 0;
     for (size_t offset = 0; offset < bytes;) {
         size_t count = bytes - offset, produced;
         if (count > sizeof(input)) count = sizeof(input);
-        if (!job_spool_read(spool, sizeof(header) + offset, input, count) ||
+        if (!job_spool_read(spool, header_size + offset, input, count) ||
             mbedtls_gcm_update(&gcm, input, count, plain, sizeof(plain), &produced) || produced != count) goto done;
         if (!offset) { width = be16(plain); height = be16(plain + 2); }
         offset += count;
@@ -245,7 +256,7 @@ const char *tf_verify_spooled_job(const struct job_spool *spool, uint32_t now,
     // The ESP-IDF AES backend does not set the final output length when it emits no bytes.
     size_t produced = 0;
     if (mbedtls_gcm_finish(&gcm, extra, sizeof(extra), &produced, tag, sizeof(tag)) || produced ||
-        !job_spool_read(spool, sizeof(header) + bytes, expected, sizeof(expected)) ||
+        !job_spool_read(spool, header_size + bytes, expected, sizeof(expected)) ||
         mbedtls_ct_memcmp(tag, expected, sizeof(tag))) goto done;
     error = "raster";
     if (width != 384 || !height || 4 + 48u * height != bytes) goto done;
@@ -256,6 +267,8 @@ const char *tf_verify_spooled_job(const struct job_spool *spool, uint32_t now,
     memcpy(out->stream_key, key, 32);
     memcpy(out->nonce, nonce, 12);
     out->height = height;
+    out->header_size = header_size;
+    out->density = density;
     out->expiry = expiry;
     out->spool = spool;
     error = NULL;
@@ -291,7 +304,7 @@ bool tf_spooled_job_read(void *context, size_t offset, void *out, size_t length)
     mbedtls_aes_context aes;
     mbedtls_aes_init(&aes);
     // The spool remains immutable after GCM authentication until submission finishes.
-    bool ok = job_spool_read(job->spool, 171 + offset, out, length) &&
+    bool ok = job_spool_read(job->spool, job->header_size + offset, out, length) &&
               !mbedtls_aes_setkey_enc(&aes, job->stream_key, 256) &&
               !mbedtls_aes_crypt_ctr(&aes, skip, &n, counter, stream, prefix, prefix) &&
               !mbedtls_aes_crypt_ctr(&aes, length, &n, counter, stream, out, out);

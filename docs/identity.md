@@ -23,19 +23,22 @@ sequenceDiagram
 
 The sender creates a fresh ephemeral P-256 ECDH key pair and a random 12-byte nonce for each recipient envelope. It derives an AES-256 key with HKDF-SHA-256 using the nonce as salt and `tinyfax/bench-job/v1/aes-gcm` as info. AES-GCM encrypts the raster with the header as additional authenticated data and emits a 16-byte tag. The browser signs `tinyfax/bench-job/v1/sign` followed by the header, ciphertext, and GCM tag using ECDSA P-256 with SHA-256. The signature is 64 bytes in fixed-width `r || s` form.
 
-## Version 1 envelope
+## Job envelope
 
 The encoder is [`encodeFixtureJob`](../browser/secure-job.mjs) and the matching ESP32 decoder is in [`secure_job.c`](../firmware/main/secure_job.c). Despite the encoder's name, the hosted sender uses it. Integer fields are big-endian.
 
 | Byte offset | Field |
 | --- | --- |
-| 0 | `TFJ` and version byte `1` |
+| 0 | `TFJ` and version byte `1` or `2` |
 | 4 | Five 16-byte IDs: sender member, recipient member, browser signing key, recipient encryption key, job |
 | 84 | Issuance and expiry, two 32-bit Unix timestamps |
 | 92 | 65-byte uncompressed ephemeral P-256 public key |
 | 157 | 12-byte nonce |
 | 169 | 16-bit raster length |
-| 171 | Ciphertext, 16-byte GCM tag, then 64-byte signature |
+| 171 | Version 2 only: P21 density byte, either `0` or `4` |
+| 171 (v1), 172 (v2) | Ciphertext, 16-byte GCM tag, then 64-byte signature |
+
+Both versions authenticate the full header with the same signature and encryption domains. Version 1 jobs use density 0. Keep the Pages build on version 1 until all recipients support version 2. Once receivers are updated, set `TINYFAX_ENABLE_PRINT_DENSITY=1` when building the sender to enable version 2.
 
 The recipient checks directory membership, the local recipient and key IDs, the validity window, the sender's approved signing key, the signature, and AES-GCM authentication. It validates the decrypted raster before accepting it. The replay ledger holds 32 unexpired sender and job ID pairs in NVS. It fails closed if no slot is available or the write fails. See [print jobs](print-jobs.md) for the acceptance boundary.
 

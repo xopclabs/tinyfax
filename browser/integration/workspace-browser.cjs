@@ -106,10 +106,10 @@ async function run() {
         ` });
         await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
         await send('Page.navigate', { url: 'http://localhost:8080/' });
-        for (let i = 0; i < 100; i++) {
-            if (await evaluate(`location.port === '8080' && document.readyState === 'complete'`)) break;
-            await new Promise(resolve => setTimeout(resolve, 50));
-        }
+        await waitFor(`location.port === '8080' && document.querySelector('#enrollment h1')?.textContent === 'Connect this browser' && document.querySelector('#enrollment').checkVisibility()`);
+        assert.equal(await evaluate(`document.querySelector('#settings-nav').checkVisibility()`), false);
+        await send('Page.navigate', { url: 'http://localhost:8080/bench' });
+        await waitFor(`location.pathname === '/bench' && document.readyState === 'complete' && document.documentElement.hasAttribute('data-bench')`);
         assert.equal(await evaluate('window.tinyfaxTestBroker'), true);
         assert.equal(await evaluate('document.querySelector("header").innerText'), 'tinyfax');
         assert.equal(await evaluate(`document.querySelector('header [role=img]') === null`), true);
@@ -120,7 +120,7 @@ async function run() {
         assert.doesNotMatch(settings, /Printer readiness|Printer status/);
         assert.match(settings, /Sender token/);
         await capture('settings');
-        await evaluate(`document.querySelector('input[autocomplete=off]').value = 'test-token'; document.querySelector('#save-sender').click()`);
+        await evaluate(`document.querySelector('#token').value = 'test-token'; document.querySelector('#save-sender').click()`);
         await waitFor(`document.querySelector('#recipient').textContent.includes('Lin')`);
         await evaluate(`document.querySelector('#settings a').click()`);
         await waitFor(`document.querySelector('main').checkVisibility()`);
@@ -162,6 +162,19 @@ async function run() {
         assert.deepEqual(await targets(), ['Ada', 'Lin']);
         await click('#add-text');
         assert.equal(await evaluate(`document.querySelector('#properties').checkVisibility()`), true);
+        const inlineText = '#elements textarea';
+        const inlineValue = () => evaluate(`document.activeElement.matches('${inlineText}') && document.activeElement.value`);
+        assert.equal(await inlineValue(), 'Text');
+        await evaluate(`document.activeElement.blur()`);
+        await touch('[aria-label="Select text: Text"]');
+        assert.equal(await inlineValue(), 'Text');
+        await send('Input.insertText', { text: '\nSecond line' });
+        assert.equal(await inlineValue(), 'Text\nSecond line');
+        await click('#undo');
+        assert.equal(await evaluate(`Boolean(document.querySelector('[aria-label="Select text: Text"]'))`), true);
+        await click('#redo');
+        assert.equal(await evaluate(`document.querySelector('.element').getAttribute('aria-label')`), 'Select text: Text\nSecond line');
+        await click('#undo');
         const toolbar = () => evaluate(`Array.from(document.querySelectorAll('.toolbar button'), button => button.id)`);
         const actions = ['add-text', 'add-image', 'undo', 'redo', 'send-compose'];
         assert.deepEqual(await toolbar(), actions);
@@ -170,9 +183,10 @@ async function run() {
         assert.equal(await evaluate(`Math.abs(document.querySelector('#properties').getBoundingClientRect().bottom - document.querySelector('#paper').getBoundingClientRect().bottom) < 2`), true);
         await click('[aria-label="Increase size"]');
         const size = () => evaluate(`document.querySelector('[aria-label="Font size"]').textContent`);
-        assert.equal(await size(), '14 pt');
+        assert.equal(await size(), '20 pt');
         await click('[aria-label="Decrease size"]');
-        assert.equal(await size(), '12 pt');
+        assert.equal(await size(), '18 pt');
+        assert.equal(await evaluate(`document.querySelector('#font').value`), 'DejaVu Sans');
         assert.equal(await evaluate(`Boolean(document.querySelector('input[type=color]'))`), false);
         const ink = () => evaluate(`(() => {
             const canvas = document.querySelector('#preview');
@@ -203,8 +217,8 @@ async function run() {
         assert.equal(selectedWidth, 576);
         assert.deepEqual(await toolbar(), actions);
         assert.equal(await evaluate(`document.querySelector('#preview').width`), 384);
-        const drag = async (selector, dx, dy) => {
-            const [x, y] = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+        const drag = async (selector, dx, dy, left = false) => {
+            const [x, y] = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + (${left} ? 1 : r.width / 2), r.y + r.height / 2]; })()`);
             await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
             await send('Input.dispatchMouseEvent', { type: 'mouseMoved', buttons: 1, x: x + dx, y: y + dy });
             await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x: x + dx, y: y + dy, clickCount: 1 });
@@ -212,7 +226,12 @@ async function run() {
         const text = '[aria-label="Select text: Text"]';
         const bounds = () => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(text)}).getBoundingClientRect(); return { y: r.y, width: r.width }; })()`);
         const initial = await bounds();
-        await drag(text, 0, 9);
+        await drag(text, 0, 0, true);
+        assert.equal(await inlineValue(), 'Text');
+        await send('Input.insertText', { text: 'Before ' });
+        assert.equal(await inlineValue(), 'Before Text');
+        await click('#undo');
+        await drag('.move-handle', 0, 9);
         assert.equal((await bounds()).y, initial.y + 9);
         await drag('.resize-handle', -30, 0);
         assert.equal((await bounds()).width, initial.width - 30);
@@ -257,7 +276,49 @@ async function run() {
             const rgba = canvas.getContext('2d').getImageData(0, 0, width, height).data;
             return { width, height, pixels: Array.from(rgba.filter((_, i) => i % 4 === 0)) };
         })()`);
+        const addGrayImage = async () => {
+            const count = await evaluate(`document.querySelectorAll('[aria-label="Select image"]').length`);
+            await evaluate(`{
+                const canvas = document.createElement('canvas'); canvas.width = 384; canvas.height = 8;
+                const ctx = canvas.getContext('2d'); ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                canvas.toBlob(blob => {
+                    const transfer = new DataTransfer();
+                    transfer.items.add(new File([blob], 'gray.png', { type: 'image/png' }));
+                    const input = document.querySelector('input[type=file]');
+                    input.files = transfer.files;
+                    input.dispatchEvent(new Event('change', { bubbles: true }));
+                });
+            }`);
+            await waitFor(`document.querySelectorAll('[aria-label="Select image"]').length === ${count + 1}`);
+        };
+        await addGrayImage();
+        await addGrayImage();
+        assert.equal(await evaluate(`document.querySelector('#image-dither')?.checked`), true);
+        const dithered = await preview();
+        const imagePixels = 384 * 8;
+        assert.deepEqual([...new Set(dithered.pixels.slice(-imagePixels))].sort((a, b) => a - b), [0, 255]);
+        await click('#image-dither');
+        const thresholded = await preview();
+        assert.deepEqual(thresholded.pixels.slice(0, -imagePixels), dithered.pixels.slice(0, -imagePixels));
+        assert(thresholded.pixels.slice(-imagePixels).every(pixel => pixel === 255));
+        await click('#undo');
+        assert.deepEqual(await preview(), dithered);
+        await click('#redo');
+        assert.deepEqual(await preview(), thresholded);
+        await evaluate(`{
+            const slider = document.querySelector('#image-tone');
+            slider.value = slider.min;
+            slider.dispatchEvent(new Event('input'));
+            slider.dispatchEvent(new Event('change'));
+        }`);
+        const darkened = await preview();
+        await click('#undo');
+        assert.deepEqual(await preview(), thresholded);
+        await click('#redo');
         const before = await preview();
+        assert.deepEqual(before, darkened);
+        assert.deepEqual(before.pixels.slice(0, -imagePixels), thresholded.pixels.slice(0, -imagePixels));
+        assert(before.pixels.slice(-imagePixels).every(pixel => pixel === 0));
         assert.deepEqual([...new Set(before.pixels)].sort((a, b) => a - b), [0, 255]);
         await click('#send-compose');
         await waitFor(`document.querySelector('#compose-status').textContent.includes('Could not confirm sending to Lin')`);
@@ -276,6 +337,27 @@ async function run() {
             assert.deepEqual(pixels, before.pixels);
         }
         assert.equal(received.size, 2);
+        assert(published.every(({ payload }) => payload[3] === 1));
+        await evaluate(`document.documentElement.dataset.printDensity = 'enabled'`);
+        const checkDensity = async expected => {
+            const previous = published.length;
+            await click('#send-compose');
+            await waitFor(`!document.querySelector('#send-compose').disabled`);
+            const next = published.slice(previous);
+            assert.equal(next.length, 2);
+            assert(next.every(({ payload }) => payload[3] === 2 && payload[171] === expected));
+        };
+        await checkDensity(0);
+        await click('#remove-element');
+        await click('[aria-label="Select image"]');
+        await click('#remove-element');
+        await checkDensity(4);
+        while (await evaluate(`Boolean(document.querySelector('.text-element'))`)) {
+            await click('.text-element');
+            await click('#remove-element');
+        }
+        await addGrayImage();
+        await checkDensity(0);
         await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
         if (screenshots) {
             const reference = pathToFileURL(join(__dirname, '../../.scratch/tinyfax_prototype.html')).href;

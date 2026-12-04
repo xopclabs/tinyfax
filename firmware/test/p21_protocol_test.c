@@ -49,8 +49,17 @@ int main(void)
         [41] = 0x81, 0x40, [88] = 0x03,
         [89] = 0x1b, 0x4a, 0x40, 0x10, 0xff, 0xfe, 0x45,
     };
-    assert(p21_submit_stream(&usb, read_rows, raster, 1));
+    assert(p21_submit_stream(&usb, read_rows, raster, 1, 0));
     assert(capture.length == sizeof(expected));
+    assert(memcmp(capture.bytes, expected, sizeof(expected)) == 0);
+
+    capture.length = 0;
+    assert(!p21_submit_stream(&usb, read_rows, raster, 1, 2));
+    assert(capture.length == 0);
+    assert(p21_submit_stream(&usb, read_rows, raster, 1, 4));
+    assert(capture.length == sizeof(expected));
+    assert(capture.bytes[16] == 4);
+    capture.bytes[16] = 0;
     assert(memcmp(capture.bytes, expected, sizeof(expected)) == 0);
 
     capture.length = 0;
@@ -61,7 +70,7 @@ int main(void)
 
     capture.length = 0;
     const struct p21_transport disconnecting_usb = { &capture, write_usb, disconnect_during_wait };
-    assert(!p21_submit(&disconnecting_usb, raster, 1));
+    assert(!p21_submit(&disconnecting_usb, raster, 1, 0));
     assert(capture.length == 17);
     assert(memcmp(capture.bytes, expected, 17) == 0);
 }

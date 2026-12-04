@@ -13,7 +13,7 @@ const fromHex = value => Uint8Array.from(value.match(/../g), pair => parseInt(pa
 const validId = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 const recipients = new Map();
 const benchEnabled = document.documentElement.hasAttribute('data-bench');
-let credential, raster, sending = false;
+let credential, raster, draftDensity, sending = false;
 
 const selection = new Set();
 const narrow = matchMedia('(max-width: 799px)');
@@ -205,7 +205,9 @@ function parseHandoff(value) {
     let code = value.trim();
     if (/^https?:\/\//i.test(code)) {
         const link = new URL(code);
-        if (link.origin !== location.origin || link.pathname !== location.pathname)
+        const localOwner = !benchEnabled && ['localhost', '127.0.0.1'].includes(location.hostname);
+        const hosted = link.origin === 'https://xopclabs.github.io' && link.pathname === '/tinyfax/';
+        if (!(localOwner && hosted) && (link.origin !== location.origin || link.pathname !== location.pathname))
             throw new Error('Use an enrollment link for this Tinyfax site.');
         code = link.hash;
     }
@@ -269,6 +271,10 @@ function watchMembers() {
             selection.delete(id);
             existing.get(id)?.remove();
         }
+        const memberName = members.get(current.member);
+        const printerMember = get('printer-member');
+        printerMember.hidden = !memberName || memberName === current.member;
+        printerMember.textContent = printerMember.hidden ? '' : memberName;
         for (const [id, name] of members) {
             const key = keys.get(id);
             if (!key) continue;
@@ -385,16 +391,30 @@ function route() {
     get('enrollment').hidden = !needsEnrollment;
     get('settings-nav').hidden = needsEnrollment;
     get('settings').hidden = !settings;
+    const memberApproved = identity !== bench && identity.approved;
+    get('browser-enrollment-settings').hidden = !memberApproved;
+    get('settings-status').hidden = identity !== bench || !benchEnabled;
+    if (memberApproved) {
+        const localName = `Tinyfax-${identity.member.slice(0, 8)}`;
+        get('open-printer-settings').href = `http://${localName.toLowerCase()}.local/`;
+        get('printer-hotspot').textContent = localName;
+    }
     get('workspace').hidden = needsEnrollment || settings;
 }
 window.addEventListener('hashchange', route);
 route();
-mountEditor(bytes => { raster = bytes; canSend(); });
+const addText = get('add-text');
+addText.disabled = true;
+Promise.all(['', 'bold ', 'italic ', 'italic bold '].map(style => document.fonts.load(`${style}24px "DejaVu Sans"`)))
+    .then(() => { addText.disabled = false; })
+    .catch(() => { get('editor-status').textContent = 'Could not load the print font. Reload to try again.'; });
+mountEditor((bytes, density) => { raster = bytes; draftDensity = density; canSend(); });
 get('send-compose').addEventListener('click', async () => {
     if (sending || !selection.size || !credential || !raster) return;
     const { root: base, member: sender, signer } = identity;
     const snapshot = [...selection].map(id => [id, recipients.get(id)]);
     const packed = raster;
+    const density = document.documentElement.dataset.printDensity === 'enabled' ? draftDensity : undefined;
     const secret = credential;
     const status = get('compose-status');
     sending = true;
@@ -406,7 +426,7 @@ get('send-compose').addEventListener('click', async () => {
             const publication = await encodeFixtureJob({
                 ids: [sender, recipient, signer, entry.keyId, id].map(fromHex),
                 issuedAt: Math.floor(Date.now() / 1000), signingKey: (await getSigningPair(signingScope())).privateKey,
-                recipientKey: entry.key, raster: packed,
+                recipientKey: entry.key, raster: packed, density,
             });
             await withBroker(secret, client => client.publishAsync(identity === bench ? `${base}/inbox/${recipient}/from/${sender}` : `${base}/to/${recipient}`, publication, { qos: 1, retain: false, properties: { messageExpiryInterval: JOB_VALIDITY_SECONDS } }));
             return [entry.name, true];
@@ -430,12 +450,12 @@ async function checkSavedApproval(saved) {
 async function restoreIdentity() {
     const fragment = location.hash;
     let handoff;
-    if (new URLSearchParams(fragment.slice(1)).has('credential')) {
+    if (!benchEnabled && new URLSearchParams(fragment.slice(1)).has('credential')) {
         history.replaceState(null, '', '#enroll');
         try { handoff = parseHandoff(fragment); }
         catch (error) { get('enrollment-status').textContent = error.message; }
     }
-    const saved = await useCredential(undefined, 'member-identity');
+    const saved = benchEnabled ? undefined : await useCredential(undefined, 'member-identity');
     if (handoff || saved) {
         const sameMember = handoff && saved?.root === handoff.root && saved.member === handoff.member;
         const candidate = sameMember ? { ...saved, secret: handoff.secret } : handoff ?? saved;

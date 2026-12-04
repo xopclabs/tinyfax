@@ -115,7 +115,7 @@ static void reject(const uint8_t *data, size_t length, const char *reason)
 
 static bool process(const uint8_t *data, size_t length)
 {
-    if (length < 255 || memcmp(data, "TFJ\x01", 4)) {
+    if (length < 255 || !tf_job_header_size(data)) {
         reject(data, length, "envelope");
         return true;
     }
@@ -218,7 +218,7 @@ static void tick_spool(void)
     atomic_store(&spool_status, "awaiting-authorization");
     if (!membership_ready) return;
     uint8_t header[52];
-    if (!job_spool_read(&spool, 0, header, sizeof(header)) || memcmp(header, "TFJ\x01", 4)) {
+    if (!job_spool_read(&spool, 0, header, sizeof(header)) || !tf_job_header_size(header)) {
         staging = false;
         return;
     }

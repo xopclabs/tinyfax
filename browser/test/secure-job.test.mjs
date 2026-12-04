@@ -42,3 +42,20 @@ test('a secure fixture publication can be verified and decrypted by its recipien
     assert.equal(createHash('sha256').update(raster.subarray(4)).digest('hex'), 'eb266379c69a34280593fb2d4ea1f0293568650503cde89fc21d0b947447ecc4');
     assert.deepEqual(new Uint8Array(raster), fixtureRaster());
 });
+
+test('version two signs its explicit density and rejects unsupported density', async () => {
+    const { subtle } = crypto;
+    const signing = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const recipient = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const ids = Array.from({ length: 5 }, (_, i) => new Uint8Array(16).fill(i + 1));
+    const fields = { ids, issuedAt: 1700000000, signingKey: signing.privateKey, recipientKey: recipient.publicKey };
+    const job = await encodeFixtureJob({ ...fields, density: 4 });
+    assert.equal(job[3], 2);
+    assert.equal(job[171], 4);
+    const verify = () => subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, signing.publicKey, job.slice(-64),
+        Buffer.concat([text('tinyfax/bench-job/v1/sign'), job.slice(0, -64)]));
+    assert(await verify());
+    job[171] = 0;
+    assert.equal(await verify(), false);
+    await assert.rejects(encodeFixtureJob({ ...fields, density: 2 }), RangeError);
+});

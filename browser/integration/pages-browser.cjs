@@ -11,13 +11,13 @@ const mqtt = require('mqtt-packet');
 const root = 'tinyfax-test/pages-fixture';
 const member = '01'.repeat(16);
 const prefix = '/tinyfax/';
-const expectedFiles = ['composer.mjs', 'editor.mjs', 'index.html', 'mqtt.js', 'paper.mjs', 'raster.mjs', 'secure-job.mjs', 'sender.js', 'workspace.css'];
+const expectedFiles = ['DejaVuSans-Bold.ttf', 'DejaVuSans-BoldOblique.ttf', 'DejaVuSans-LICENSE.txt', 'DejaVuSans-Oblique.ttf', 'DejaVuSans.ttf', 'composer.mjs', 'editor.mjs', 'index.html', 'mqtt.js', 'paper.mjs', 'raster.mjs', 'secure-job.mjs', 'sender.js', 'workspace.css'];
 
 async function run() {
     const folder = mkdtempSync(join(tmpdir(), 'tinyfax-pages-'));
     const key = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
     const raw = Buffer.from(await crypto.subtle.exportKey('raw', key.publicKey)).toString('hex');
-    const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', js: 'text/javascript' };
+    const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', js: 'text/javascript', ttf: 'font/ttf' };
     const requests = [], jobs = [], enrollment = [];
     let approve = false, revoked = false;
     const http = createServer((req, response) => {
@@ -76,16 +76,17 @@ async function run() {
         await page.addInitScript(redirectBroker, http.address().port);
         await page.goto(url);
         assert.equal(await page.evaluate(() => typeof mqtt.connect), 'function');
-        await page.getByRole('heading', { name: 'Enroll this browser' }).waitFor();
+        await page.getByRole('heading', { name: 'Connect this browser' }).waitFor();
         assert.equal(await page.locator('#workspace').isVisible(), false);
         assert.equal(await page.locator('#settings-nav').isVisible(), false);
+        assert.equal(await page.getByRole('link', { name: 'Enroll another browser' }).isVisible(), false);
         assert.equal(await page.locator('#token, #signer').count(), 0);
         const code = new URLSearchParams({ member, root, credential: 'fixture-credential' });
         await page.getByLabel('Enrollment link or code').fill('invalid');
-        await page.getByRole('button', { name: 'Enroll', exact: true }).click();
+        await page.getByRole('button', { name: 'Connect', exact: true }).click();
         assert.match(await page.locator('#enrollment-status').innerText(), /Invalid printer enrollment/);
         await page.getByLabel('Enrollment link or code').fill(`${url}#${code}`);
-        await page.getByRole('button', { name: 'Enroll', exact: true }).click();
+        await page.getByRole('button', { name: 'Connect', exact: true }).click();
         await page.waitForFunction(() => document.querySelector('#enrollment-status').textContent.includes('not approved yet'), null, { timeout: 12000 })
             .catch(error => { throw Error(`${error.message} (${errors.join('; ')})`); });
         assert.equal(enrollment.length, 1);
@@ -101,6 +102,25 @@ async function run() {
         assert.equal(enrollment.length, 2);
         await page.reload();
         await page.locator('#workspace').waitFor();
+        await page.getByRole('link', { name: 'Settings', exact: true }).click();
+        const enroll = page.getByRole('link', { name: 'Enroll another browser' });
+        await enroll.waitFor();
+        const printerUrl = `http://tinyfax-${member.slice(0, 8)}.local/`;
+        assert.equal(await enroll.getAttribute('href'), printerUrl);
+        await page.locator('#printer-member').filter({ hasText: 'Carol' }).waitFor();
+        assert.equal(await page.getByRole('link', { name: '192.168.4.1' }).isVisible(), false);
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.locator('#settings summary').click();
+        assert.equal(await page.getByRole('link', { name: '192.168.4.1' }).isVisible(), true);
+        assert.match(await page.locator('#settings').innerText(), new RegExp(`Tinyfax-${member.slice(0, 8)}`));
+        assert.match(await page.locator('#settings').innerText(), /192\.168\.4\.1/);
+        await page.context().route(printerUrl, route => route.fulfill({ contentType: 'text/plain', body: 'Printer Settings' }));
+        const [printerPage] = await Promise.all([page.waitForEvent('popup'), enroll.click()]);
+        await printerPage.waitForURL(printerUrl);
+        await printerPage.close();
+        assert.equal(enrollment.length, 2);
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.locator('#settings a[href="#compose"]').click();
         const self = page.getByRole('button', { name: 'Carol (you)' });
         await self.click();
         assert.equal(await self.getAttribute('aria-pressed'), 'true');
@@ -126,7 +146,16 @@ async function run() {
         await fresh.getByText(/This browser is no longer approved/).waitFor();
         assert.equal(await fresh.locator('#workspace').isVisible(), false);
         assert.equal(enrollment.length, 3);
-        for (const file of expectedFiles) assert(requests.includes(file === 'index.html' ? prefix : prefix + file), file);
+        assert.equal(await page.evaluate(() => document.fonts.check('24px "DejaVu Sans"')), true);
+        revoked = false;
+        const local = await browser.newPage({ bypassCSP: true });
+        await local.addInitScript(redirectBroker, http.address().port);
+        await local.goto('http://127.0.0.1:8080/');
+        await local.getByLabel('Enrollment link or code').fill(`https://xopclabs.github.io/tinyfax/#${code}`);
+        await local.getByRole('button', { name: 'Connect', exact: true }).click();
+        await local.locator('#workspace').waitFor();
+        assert.equal(enrollment.length, 4);
+        for (const file of expectedFiles.filter(file => !file.endsWith('.txt'))) assert(requests.includes(file === 'index.html' ? prefix : prefix + file), file);
         console.log('PASS static project path, hosted Settings, enrollment retry and restore, desktop and narrow self-send');
     } finally {
         await browser?.close();

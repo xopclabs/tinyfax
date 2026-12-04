@@ -1,0 +1,8 @@
+# Verification results
+
+- Five Node tests passed. The raster tests cover the black and white packing, row limit, and photo tone and dithering on known pixels.
+- The localhost workspace test passed in headless Chromium at 1280 × 900 and with touch emulation at 430 × 820. It checked inline focus and caret placement, multiline input, text formatting and drag handles, image tone and dithering, and undo and redo. An MQTT fixture captured both outgoing jobs. The test decrypted them and compared their rasters pixel for pixel with the preview.
+- The static Pages build test passed in headless Chromium with an MQTT fixture. It checked the enrollment link and setup hotspot guidance in enrolled Settings. It followed the link to a simulated printer page and verified that opening the link did not submit an enrollment request. Existing enrollment retry, approval restoration, revocation, and self-send checks passed.
+- After removing forced pixelated scaling from the screen preview, the workspace test passed again, including the preview-to-job raster comparison. This check did not assess visual quality.
+- After simplifying sender Settings, both Chromium suites passed. Normal localhost opened enrollment, `/bench` retained fixture tools, and the local form accepted a hosted-format enrollment link against an MQTT fixture with CSP bypassed for the fixture connection. The hosted build showed the printer name and enrollment action, and hotspot instructions stayed hidden until expanded on a narrow viewport.
+- The tests did not exercise a physical touchscreen, a live printer Settings page, local name resolution, hotspot access, or P21 paper output. The static build was not deployed.

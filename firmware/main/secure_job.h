@@ -5,19 +5,29 @@
 #include <stdint.h>
 
 #define TF_JOB_RASTER_MAX UINT16_MAX
-#define TF_JOB_MAX (171 + TF_JOB_RASTER_MAX + 16 + 64)
+#define TF_JOB_HEADER_V1 171
+#define TF_JOB_HEADER_V2 172
+#define TF_JOB_MAX (TF_JOB_HEADER_V2 + TF_JOB_RASTER_MAX + 16 + 64)
+
+static inline size_t tf_job_header_size(const uint8_t *header)
+{
+    if (header[0] != 'T' || header[1] != 'F' || header[2] != 'J') return 0;
+    return header[3] == 1 ? TF_JOB_HEADER_V1 : header[3] == 2 ? TF_JOB_HEADER_V2 : 0;
+}
 
 struct tf_job {
     uint8_t sender[16];
     uint8_t id[16];
     uint32_t expiry;
     uint8_t raster_hash[32];
+    uint8_t density;
 #ifdef TINYFAX_P21
     uint8_t signer[16];
     uint8_t signing_point[65];
     uint8_t stream_key[32];
     uint8_t nonce[12];
     uint16_t height;
+    uint16_t header_size;
     const struct job_spool *spool;
 #endif
 #if defined(TINYFAX_USB_PREVIEW) || defined(TINYFAX_P21)

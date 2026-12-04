@@ -177,9 +177,11 @@ void tf_preview_reject(const uint8_t id[16], const char *reason)
 
 static void preview_ciphertext(const uint8_t *data, size_t length)
 {
-    if (length < 255 || memcmp(data, "TFJ\x01", 4)) return;
+    if (length < 255) return;
+    size_t header_size = tf_job_header_size(data);
+    if (!header_size) return;
     size_t count = (size_t)data[169] * 256 + data[170];
-    if (count < 4 || length != 171 + count + 16 + 64) return;
+    if (count < 4 || length != header_size + count + 16 + 64) return;
     char id[33], line[256];
     hex_encode(data + 68, 16, id);
     snprintf(line, sizeof(line), "\nTFUSB1 %s CIPHER %zu\n", id, count);
@@ -190,7 +192,7 @@ static void preview_ciphertext(const uint8_t *data, size_t length)
         size_t size = count - offset, written;
         if (size > 144) size = 144;
         if (esp_timer_get_time() >= deadline ||
-            mbedtls_base64_encode(encoded, sizeof(encoded), &written, data + 171 + offset, size)) return;
+            mbedtls_base64_encode(encoded, sizeof(encoded), &written, data + header_size + offset, size)) return;
         snprintf(line, sizeof(line), "\nTFUSB1 %s CIPHERTEXT %s\n", id, (char *)encoded);
         if (!preview_write(line)) return;
     }

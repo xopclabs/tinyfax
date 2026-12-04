@@ -1,6 +1,60 @@
 export const MAX_RASTER = 0xffff;
 export const WIDTH = 256;
 
+export const PHOTO_GAMMA = 0.65;
+
+export function sharpenPhoto(source, width, height) {
+    // Three extended box passes approximate a Gaussian with radius 8.
+    const radius = 7, edge = 0.46875, divisor = 2 * radius + 1 + 2 * edge;
+    let input = Uint8Array.from(source), output = new Uint8Array(input.length);
+    function blur(lines, length, lineStride, step) {
+        for (let line = 0; line < lines; line++) {
+            const start = line * lineStride;
+            const at = x => input[start + Math.max(0, Math.min(length - 1, x)) * step];
+            let sum = 0;
+            for (let x = -radius; x <= radius; x++) sum += at(x);
+            for (let x = 0; x < length; x++) {
+                output[start + x * step] = Math.round((sum + edge * (at(x - radius - 1) + at(x + radius + 1))) / divisor);
+                sum += at(x + radius + 1) - at(x - radius);
+            }
+        }
+        [input, output] = [output, input];
+    }
+    for (let pass = 0; pass < 3; pass++) blur(height, width, width, 1);
+    for (let pass = 0; pass < 3; pass++) blur(width, height, 1, width);
+    return Uint8Array.from(source, (value, i) => {
+        const detail = value - input[i];
+        return Math.abs(detail) <= 3 ? value : Math.max(0, Math.min(255, value + Math.trunc(detail * 0.45)));
+    });
+}
+
+export function monochromeImage(pixels, width, height, { gamma = PHOTO_GAMMA, dither = true } = {}) {
+    const grayscale = new Uint8Array(width * height);
+    const result = new Uint8ClampedArray(pixels);
+    const curve = Float32Array.from({ length: 256 }, (_, value) => 255 * (value / 255) ** gamma);
+    for (let i = 0; i < grayscale.length; i++) {
+        const p = i * 4;
+        const gray = (pixels[p] * 299 + pixels[p + 1] * 587 + pixels[p + 2] * 114) / 1000;
+        grayscale[i] = Math.round(curve[Math.round(255 + (gray - 255) * pixels[p + 3] / 255)]);
+    }
+    const tones = Float32Array.from(sharpenPhoto(grayscale, width, height));
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const i = y * width + x;
+        const p = i * 4;
+        const tone = tones[i] < 128 ? 0 : 255;
+        result[p] = result[p + 1] = result[p + 2] = tone;
+        if (!dither || !pixels[p + 3]) continue;
+        const error = (tones[i] - tone) * pixels[p + 3] / (255 * 16);
+        if (x + 1 < width) tones[i + 1] += 7 * error;
+        if (y + 1 < height) {
+            if (x > 0) tones[i + width - 1] += 3 * error;
+            tones[i + width] += 5 * error;
+            if (x + 1 < width) tones[i + width + 1] += error;
+        }
+    }
+    return result;
+}
+
 export function packRaster(pixels, width, height, limit = MAX_RASTER) {
     const stride = Math.ceil(width / 8);
     const length = 4 + stride * height;

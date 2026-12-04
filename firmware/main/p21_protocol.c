@@ -7,9 +7,10 @@ bool p21_keepalive(const struct p21_transport *usb)
     return usb->write(usb->context, query, sizeof(query));
 }
 
-bool p21_submit_stream(const struct p21_transport *usb, p21_read_rows read, void *context, uint16_t height)
+bool p21_submit_stream(const struct p21_transport *usb, p21_read_rows read, void *context, uint16_t height, uint8_t density)
 {
-    const uint8_t init[17] = {[12] = 0x10, [13] = 0xff, [14] = 0x10};
+    if (density != 0 && density != 4) return false;
+    const uint8_t init[17] = {[12] = 0x10, [13] = 0xff, [14] = 0x10, [16] = density};
     const uint8_t reset[16] = {0x10, 0xff, 0xfe, 1};
     const uint8_t header[] = {0x1d, 0x76, 0x30, 0, P21_ROW_BYTES, 0, height & 0xff, height >> 8};
     const uint8_t footer[] = {0x1b, 0x4a, 0x40, 0x10, 0xff, 0xfe, 0x45};
@@ -38,7 +39,7 @@ static bool read_memory(void *context, size_t offset, void *out, size_t length)
     return true;
 }
 
-bool p21_submit(const struct p21_transport *usb, const uint8_t *rows, uint16_t height)
+bool p21_submit(const struct p21_transport *usb, const uint8_t *rows, uint16_t height, uint8_t density)
 {
-    return p21_submit_stream(usb, read_memory, (void *)rows, height);
+    return p21_submit_stream(usb, read_memory, (void *)rows, height, density);
 }

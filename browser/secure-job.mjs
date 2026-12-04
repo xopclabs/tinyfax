@@ -20,7 +20,7 @@ export function fixtureRaster() {
 
 export const JOB_VALIDITY_SECONDS = 48 * 60 * 60;
 
-export async function encodeFixtureJob({ ids, issuedAt, signingKey, recipientKey, raster = fixtureRaster() }) {
+export async function encodeFixtureJob({ ids, issuedAt, signingKey, recipientKey, raster = fixtureRaster(), density }) {
     if (ids.length !== 5 || ids.some(id => !(id instanceof Uint8Array) || id.length !== 16)) {
         throw new TypeError('Expected five 16-byte identifiers');
     }
@@ -33,8 +33,11 @@ export async function encodeFixtureJob({ ids, issuedAt, signingKey, recipientKey
     }
     const ephemeral = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
     const nonce = crypto.getRandomValues(new Uint8Array(12));
-    const header = new Uint8Array(171);
-    header.set([0x54, 0x46, 0x4a, 1]);
+    if (density !== undefined && density !== 0 && density !== 4) throw new RangeError('Unsupported print density');
+    const version = density === undefined ? 1 : 2;
+    const header = new Uint8Array(version === 1 ? 171 : 172);
+    header.set([0x54, 0x46, 0x4a, version]);
+    if (version === 2) header[171] = density;
     header.set(join(...ids), 4);
     const fields = new DataView(header.buffer);
     fields.setUint32(84, issuedAt);

@@ -263,10 +263,10 @@ static void printer_task(void *arg)
             bool accepted = tf_member_mqtt_accept_print(&job);
             bool ok = false;
             if (accepted) {
-                if (job.spool) ok = p21_submit_stream(&transport, tf_spooled_job_read, &job, job.height);
+                if (job.spool) ok = p21_submit_stream(&transport, tf_spooled_job_read, &job, job.height, job.density);
                 else {
                     uint16_t height = (job.preview_raster[2] << 8) | job.preview_raster[3];
-                    ok = p21_submit(&transport, job.preview_raster + 4, height);
+                    ok = p21_submit(&transport, job.preview_raster + 4, height, job.density);
                 }
                 if (!ok) {
                     ready = false;
