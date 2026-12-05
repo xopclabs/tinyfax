@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 #include "usb/usb_host.h"
 #include "p21_protocol.h"
+#include "p21_recovery.h"
 #include "p21_usb.h"
 
 static const char *tag = "p21_usb";
@@ -120,6 +121,12 @@ struct connection {
     uint8_t interface;
     uint8_t endpoint;
     bool gone;
+    bool transfer_done;
+    bool recover_endpoint;
+#ifdef TINYFAX_P21_RECOVERY_TRIAL
+    bool inject_timeout;
+#endif
+    usb_transfer_t *pending_transfer;
 };
 
 static void client_event(const usb_host_client_event_msg_t *event, void *arg)
@@ -166,7 +173,8 @@ static bool claim(struct connection *usb, uint8_t address)
 
 static void transfer_done(usb_transfer_t *transfer)
 {
-    *(bool *)transfer->context = true;
+    struct connection *usb = transfer->context;
+    usb->transfer_done = true;
 }
 
 static bool write_usb(void *arg, const uint8_t *data, size_t length)
@@ -176,35 +184,59 @@ static bool write_usb(void *arg, const uint8_t *data, size_t length)
         size_t count = length > 126 ? 126 : length;
         usb_transfer_t *transfer;
         if (usb_host_transfer_alloc(count, 0, &transfer) != ESP_OK) return false;
-        bool done = false;
+        usb->transfer_done = false;
         memcpy(transfer->data_buffer, data, count);
         transfer->num_bytes = count;
         transfer->device_handle = usb->device;
         transfer->bEndpointAddress = usb->endpoint;
         transfer->callback = transfer_done;
-        transfer->context = &done;
+        transfer->context = usb;
         bool ok = usb_host_transfer_submit(transfer) == ESP_OK;
         if (ok) {
             TickType_t start = xTaskGetTickCount();
-            bool cancelled = false;
-            while (!done) {
-                usb_host_client_handle_events(usb->client, pdMS_TO_TICKS(20));
-                if (!done && !cancelled && (usb->gone || xTaskGetTickCount() - start >= pdMS_TO_TICKS(3000))) {
-                    usb_host_endpoint_halt(usb->device, usb->endpoint);
-                    usb_host_endpoint_flush(usb->device, usb->endpoint);
-                    cancelled = true;
-                }
+#ifdef TINYFAX_P21_RECOVERY_TRIAL
+            if (usb->inject_timeout) {
+                usb->inject_timeout = false;
+                start -= pdMS_TO_TICKS(3000);
             }
-            ok = !cancelled && !usb->gone && transfer->status == USB_TRANSFER_STATUS_COMPLETED &&
+#endif
+            while (!usb->transfer_done && !usb->gone && xTaskGetTickCount() - start < pdMS_TO_TICKS(3000)) {
+                usb_host_client_handle_events(usb->client, pdMS_TO_TICKS(20));
+            }
+            if (!usb->transfer_done) {
+                usb->pending_transfer = transfer;
+                usb->recover_endpoint = true;
+                usb_host_endpoint_halt(usb->device, usb->endpoint);
+                usb_host_endpoint_flush(usb->device, usb->endpoint);
+                return false;
+            }
+            ok = !usb->gone && transfer->status == USB_TRANSFER_STATUS_COMPLETED &&
                  transfer->actual_num_bytes == count;
         }
         usb_host_transfer_free(transfer);
-        if (!ok) return false;
+        if (!ok) {
+            usb->recover_endpoint = true;
+            return false;
+        }
         data += count;
         length -= count;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     return !length;
+}
+
+static bool probe_usb(void *arg)
+{
+    const struct p21_transport *transport = arg;
+    struct connection *usb = transport->context;
+    if (usb->pending_transfer || usb->gone) return false;
+    if (usb->recover_endpoint) {
+        if (usb_host_endpoint_halt(usb->device, usb->endpoint) != ESP_OK ||
+            usb_host_endpoint_flush(usb->device, usb->endpoint) != ESP_OK ||
+            usb_host_endpoint_clear(usb->device, usb->endpoint) != ESP_OK) return false;
+        usb->recover_endpoint = false;
+    }
+    return p21_keepalive(transport);
 }
 
 static void wait_usb(void *arg, unsigned milliseconds)
@@ -232,32 +264,47 @@ static void printer_task(void *arg)
         .async = {.client_event_callback = client_event, .callback_arg = &usb},
     };
     ESP_ERROR_CHECK(usb_host_client_register(&config, &usb.client));
-    const struct p21_transport transport = {.context = &usb, .write = write_usb, .wait = wait_usb};
-    TickType_t last_query = 0;
-    bool ready = false;
+    struct p21_transport transport = {.context = &usb, .write = write_usb, .wait = wait_usb};
+    struct p21_recovery recovery = {0};
+#ifdef TINYFAX_P21_RECOVERY_TRIAL
+    TickType_t trial_start = xTaskGetTickCount(), fault_at = 0;
+    bool injected = false;
+#endif
     for (;;) {
         usb_host_client_handle_events(usb.client, pdMS_TO_TICKS(20));
-        if (usb.gone) {
+        if (usb.pending_transfer && usb.transfer_done) {
+            usb_host_transfer_free(usb.pending_transfer);
+            usb.pending_transfer = NULL;
+        }
+        if (usb.gone && !usb.pending_transfer) {
             usb_host_interface_release(usb.client, usb.device, usb.interface);
             usb_host_device_close(usb.client, usb.device);
             usb.device = NULL;
             usb.gone = false;
-            ready = false;
+            usb.recover_endpoint = false;
+            recovery = (struct p21_recovery){0};
         }
         uint8_t address;
-        while (!usb.device && xQueueReceive(arrivals, &address, 0)) {
-            if (claim(&usb, address)) {
-                ready = true;
-                last_query = xTaskGetTickCount() - pdMS_TO_TICKS(1000);
-            }
-        }
+        while (!usb.device && xQueueReceive(arrivals, &address, 0)) claim(&usb, address);
         TickType_t now = xTaskGetTickCount();
-        if (ready && now - last_query >= pdMS_TO_TICKS(1000)) {
-            last_query = now;
-            ready = p21_keepalive(&transport);
-            set_available(ready);
-            if (!ready) ESP_LOGW(tag, "P21 write failed; waiting for USB reconnect");
+#ifdef TINYFAX_P21_RECOVERY_TRIAL
+        if (!injected && recovery.ready && usb.device && !usb.gone &&
+            now - trial_start >= pdMS_TO_TICKS(60000)) {
+            injected = true;
+            fault_at = now;
+            usb.inject_timeout = true;
+            if (!probe_usb(&transport)) {
+                p21_recovery_failed(&recovery, now);
+                set_available(false);
+            }
+            usb.inject_timeout = false;
         }
+        if (injected && now - fault_at < pdMS_TO_TICKS(30000)) continue;
+#endif
+        bool was_ready = recovery.ready;
+        bool ready = p21_recovery_poll(&recovery, now, pdMS_TO_TICKS(1000),
+                                       usb.device && !usb.gone, usb.pending_transfer != NULL, probe_usb, &transport);
+        if (ready != was_ready) set_available(ready);
         struct tf_job job;
         if (ready && !usb.gone && take_job(&job)) {
             bool accepted = tf_member_mqtt_accept_print(&job);
@@ -269,10 +316,9 @@ static void printer_task(void *arg)
                     ok = p21_submit(&transport, job.preview_raster + 4, height, job.density);
                 }
                 if (!ok) {
-                    ready = false;
+                    p21_recovery_failed(&recovery, xTaskGetTickCount());
                     set_available(false);
-                }
-                last_query = xTaskGetTickCount();
+                } else recovery.last_attempt = xTaskGetTickCount();
             }
             release_job(&job);
             report_submission(accepted, ok);
