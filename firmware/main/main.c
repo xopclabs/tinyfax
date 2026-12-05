@@ -1,10 +1,10 @@
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "cJSON.h"
 #include "firmware_update.h"
 #ifdef TINYFAX_P21
-#include <stdatomic.h>
 #include "job_delivery_gate.h"
 #include "p21_usb.h"
 #else
@@ -89,13 +89,28 @@ static void p21_diagnostics_tick(esp_mqtt_client_handle_t client)
 #endif
 
 static char presence_topic[TF_MEMBER_TOPIC_MAX];
+static atomic_uint presence_connection;
+extern int tinyfax_mqtt_enqueue_online(esp_mqtt_client_handle_t client, const char *topic);
+
+static void presence_tick(esp_mqtt_client_handle_t client)
+{
+    static unsigned attempted_connection;
+    static TickType_t last_attempt;
+    static TickType_t retry_interval;
+    unsigned connection = atomic_load(&presence_connection);
+    TickType_t now = xTaskGetTickCount();
+    if (!connection || (connection == attempted_connection && now - last_attempt < retry_interval)) return;
+    attempted_connection = connection;
+    last_attempt = now;
+    retry_interval = pdMS_TO_TICKS(tinyfax_mqtt_enqueue_online(client, presence_topic) >= 0 ? 10000 : 1000);
+}
 
 static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     esp_mqtt_event_handle_t event = data;
     if (tf_member.id[0]) {
         if (id == MQTT_EVENT_CONNECTED) {
-            esp_mqtt_client_enqueue(event->client, presence_topic, "online", 0, 1, true, true);
+            atomic_fetch_add(&presence_connection, 1);
         }
 #ifdef TINYFAX_P21
         if (id == MQTT_EVENT_CONNECTED) {
@@ -413,6 +428,7 @@ void app_main(void)
 
     for (;;) {
         if (tf_member.id[0]) {
+            presence_tick(client);
             tf_member_mqtt_tick();
             tf_enrollment_tick();
             tf_settings_tick();

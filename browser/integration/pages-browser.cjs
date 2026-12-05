@@ -19,7 +19,7 @@ async function run() {
     const raw = Buffer.from(await crypto.subtle.exportKey('raw', key.publicKey)).toString('hex');
     const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', js: 'text/javascript', ttf: 'font/ttf' };
     const requests = [], jobs = [], enrollment = [];
-    let approve = false, revoked = false, publishPresence = true, approvalDelay = 0;
+    let approve = false, revoked = false, retainedPresenceExpiry = 30, approvalDelay = 0;
     const http = createServer((req, response) => {
         requests.push(req.url);
         const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -29,7 +29,18 @@ async function run() {
     });
     const ws = new WebSocketServer({ server: http });
     const options = { protocolVersion: 5 };
+    const presenceTopic = `${root}/presence/${member}`;
+    const presenceSubscribers = new Set();
+    const presencePacket = (payload, expiry, retain = false) => ({
+        cmd: 'publish', topic: presenceTopic, payload, retain,
+        properties: expiry === undefined ? undefined : { messageExpiryInterval: expiry },
+    });
+    const publishLive = (payload, expiry) => {
+        const bytes = mqtt.generate(presencePacket(payload, expiry), options);
+        for (const socket of presenceSubscribers) socket.send(bytes);
+    };
     ws.on('connection', socket => {
+        socket.on('close', () => presenceSubscribers.delete(socket));
         const send = packet => socket.send(mqtt.generate(packet, options));
         const record = (topic, payload) => send({ cmd: 'publish', topic, payload: JSON.stringify(payload), retain: true });
         const parser = mqtt.parser(options);
@@ -38,7 +49,10 @@ async function run() {
             if (p.cmd === 'subscribe') {
                 send({ cmd: 'suback', messageId: p.messageId, granted: p.subscriptions.map(() => 1) });
                 for (const { topic } of p.subscriptions) {
-                    if (publishPresence && topic === `${root}/presence/+`) send({ cmd: 'publish', topic: `${root}/presence/${member}`, payload: 'online', retain: true });
+                    if (topic === `${root}/presence/+`) {
+                        presenceSubscribers.add(socket);
+                        if (retainedPresenceExpiry) send(presencePacket('online', retainedPresenceExpiry, true));
+                    }
                     if (topic === `${root}/members`) record(topic, { members: [{ id: member, name: 'Carol' }] });
                     if (topic === `${root}/encryption/+`) record(`${root}/encryption/${member}`, { id: '02'.repeat(16), key: raw });
                     if (topic === `${root}/signing/${member}` && approve && enrollment.length) {
@@ -141,7 +155,7 @@ async function run() {
         assert.equal(await page.locator('#targets').innerText(), 'Carol');
         assert.deepEqual(errors, []);
         await page.setViewportSize({ width: 1280, height: 900 });
-        publishPresence = false;
+        retainedPresenceExpiry = 0;
         approvalDelay = 600;
         await page.reload();
         await page.getByRole('status', { name: 'Loading Tinyfax' }).waitFor({ timeout: 500 });
@@ -149,13 +163,28 @@ async function run() {
         approvalDelay = 0;
         await self.locator('[aria-label="Online"]').waitFor();
         await self.locator('[aria-label="Unknown"]').waitFor({ timeout: 5000 });
-        publishPresence = true;
+        publishLive('online');
+        publishLive('online', 1);
+        await self.locator('[aria-label="Online"]').waitFor();
+        await self.locator('[aria-label="Unknown"]').waitFor({ timeout: 2500 });
+        publishLive('online', 1);
+        await self.locator('[aria-label="Online"]').waitFor();
+        publishLive('online', 4);
+        await page.waitForTimeout(1250);
+        assert.equal(await self.locator('[aria-label="Online"]').count(), 1);
+        publishLive('offline');
+        await self.locator('[aria-label="Offline"]').waitFor({ timeout: 1000 });
+        publishLive('online');
+        await self.locator('[aria-label="Unknown"]').waitFor({ timeout: 1000 });
+        retainedPresenceExpiry = 1;
         const fresh = await browser.newPage();
         await fresh.addInitScript(redirectBroker, http.address().port);
         await fresh.goto(`${url}#${code}`);
         await fresh.locator('#workspace').waitFor();
         assert.equal(new URL(fresh.url()).hash, '#compose');
         assert.equal(enrollment.length, 3);
+        await fresh.locator('#recipient [aria-label="Online"]').waitFor();
+        await fresh.locator('#recipient [aria-label="Unknown"]').waitFor({ timeout: 2500 });
         revoked = true;
         await fresh.reload();
         await fresh.getByText(/This browser is no longer approved/).waitFor();

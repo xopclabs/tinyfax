@@ -19,6 +19,15 @@ The printer SHALL expose its management MQTT connection state independently of t
 - **WHEN** the broker detects that a printer's management connection is gone
 - **THEN** its presence SHALL become Offline until the printer reconnects
 
+### Requirement: Limit the lifetime of Online
+
+The printer SHALL publish retained Online with a lifetime of at most 30 seconds and SHALL renew it while its management MQTT connection is active. The broker SHALL NOT replay Online after its lifetime ends. The Offline Last Will SHALL remain retained without that expiry.
+
+#### Scenario: The broker has not yet detected a power loss
+
+- **WHEN** a printer stops renewing Online and the broker has not published Offline
+- **THEN** the last Online publication SHALL expire within 30 seconds of its publication
+
 ### Requirement: Limit presence access
 
 An enrolled browser SHALL be able to read presence for all current members and SHALL NOT be able to publish presence. A printer SHALL NOT be able to set another member's presence. Browser-readable presence SHALL contain no operational diagnostics.

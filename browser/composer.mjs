@@ -282,11 +282,27 @@ function watchMembers() {
     } catch { /* Storage is optional. */ }
     const fresh = new Map();
     const presenceRefreshMs = 1000;
-    let cacheVisible = true, cacheTimer;
-    const presenceFor = id => fresh.get(id) ?? (cacheVisible && ['online', 'offline'].includes(saved[id]) ? saved[id] : 'unknown');
-    const paintDots = () => {
-        for (const row of get('recipient').children) paintPresence(row, presenceFor(row.dataset.id));
+    let cacheVisible = true, cacheTimer, expiryTimer;
+    const presenceRecord = id => fresh.get(id) ?? (cacheVisible ? saved[id] : undefined);
+    const presenceFor = (id, now = Date.now()) => {
+        const record = presenceRecord(id);
+        if (record === 'offline') return 'offline';
+        if (Number.isFinite(record?.expiresAt) && record.expiresAt > now) return 'online';
+        return 'unknown';
     };
+    const paintDots = () => {
+        clearTimeout(expiryTimer);
+        const now = Date.now();
+        let next = Infinity;
+        for (const row of get('recipient').children) {
+            const id = row.dataset.id, state = presenceFor(id, now);
+            paintPresence(row, state);
+            if (state === 'online') next = Math.min(next, presenceRecord(id).expiresAt);
+        }
+        if (next < Infinity) expiryTimer = setTimeout(paintDots, next - now);
+    };
+    document.addEventListener('visibilitychange', paintDots);
+    window.addEventListener('pageshow', paintDots);
     const startRefresh = () => {
         clearTimeout(cacheTimer);
         cacheVisible = true;
@@ -321,6 +337,7 @@ function watchMembers() {
             }
         }
         if (!cacheTimer && recipients.size) startRefresh();
+        else paintDots();
         get('people-status').textContent = recipients.size ? '' : 'Waiting for the member directory…';
         canSend();
     };
@@ -341,14 +358,17 @@ function watchMembers() {
         });
     });
     client.on('error', () => { get('people-status').textContent = 'Could not load recipients.'; });
-    client.on('message', (topic, bytes) => {
+    client.on('message', (topic, bytes, packet) => {
+        const receivedAt = Date.now();
         pending = pending.then(async () => {
             if (topic.startsWith(presencePrefix)) {
                 const id = topic.slice(presencePrefix.length), value = bytes.toString();
                 if (!validId(id)) return;
-                const state = ['online', 'offline'].includes(value) ? value : 'unknown';
-                fresh.set(id, state);
-                saved[id] = state;
+                const expiry = packet.properties?.messageExpiryInterval;
+                const record = value === 'offline' ? 'offline' : value === 'online' && Number.isInteger(expiry) && expiry > 0
+                    ? { expiresAt: receivedAt + Math.min(expiry, 30) * 1000 } : 'unknown';
+                fresh.set(id, record);
+                saved[id] = record;
                 try { localStorage.setItem(cacheKey, JSON.stringify(saved)); } catch { /* Storage is optional. */ }
                 paintDots();
                 return;
