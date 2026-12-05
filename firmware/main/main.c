@@ -88,10 +88,15 @@ static void p21_diagnostics_tick(esp_mqtt_client_handle_t client)
 }
 #endif
 
+static char presence_topic[TF_MEMBER_TOPIC_MAX];
+
 static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     esp_mqtt_event_handle_t event = data;
     if (tf_member.id[0]) {
+        if (id == MQTT_EVENT_CONNECTED) {
+            esp_mqtt_client_enqueue(event->client, presence_topic, "online", 0, 1, true, true);
+        }
 #ifdef TINYFAX_P21
         if (id == MQTT_EVENT_CONNECTED) {
             atomic_fetch_add(&diagnostics_connection, 1);
@@ -368,6 +373,13 @@ void app_main(void)
     mqtt.credentials.client_id = management_id;
     mqtt.session.disable_clean_session = false;
 #endif
+    if (tf_member.id[0]) {
+        snprintf(presence_topic, sizeof(presence_topic), "%s/presence/%s", tf_member.root, tf_member.id);
+        mqtt.session.last_will.topic = presence_topic;
+        mqtt.session.last_will.msg = "offline";
+        mqtt.session.last_will.qos = 1;
+        mqtt.session.last_will.retain = true;
+    }
     esp_mqtt_client_handle_t client = esp_mqtt_client_init(&mqtt);
     ESP_ERROR_CHECK(client ? ESP_OK : ESP_ERR_NO_MEM);
     esp_mqtt5_connection_property_config_t session = {
@@ -383,6 +395,8 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_mqtt_client_start(client));
 #ifdef TINYFAX_P21
     mqtt.credentials.client_id = client_id;
+    mqtt.session.last_will.topic = NULL;
+    mqtt.session.last_will.msg = NULL;
     mqtt.session.disable_clean_session = true;
     mqtt.session.keepalive = 30;
     job_client = esp_mqtt_client_init(&mqtt);

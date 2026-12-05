@@ -68,6 +68,7 @@ async function run() {
         properties: { sessionExpiryInterval: 60 }, reconnectPeriod: 0, connectTimeout: 6000,
     }));
     const uri = 'mqtts://mqtt.flespi.io:8883';
+    options[2].will = { topic: topic('presence', 'alice'), payload: 'offline', qos: 1, retain: true };
     for (const option of options) clients.push(await mqtt.connectAsync(uri, option));
     const [aliceBrowser, bobBrowser, aliceDevice, carolDevice] = clients;
     await subscribe(aliceDevice, topic('to', 'alice'), true);
@@ -87,6 +88,14 @@ async function run() {
     await denyPublish(bobBrowser, topic('enroll', 'alice'));
     await denyPublish(bobBrowser, approval, true);
     await denyPublish(carolDevice, approval, true);
+    const presence = topic('presence', 'alice');
+    await subscribe(bobBrowser, topic('presence', '+'), true);
+    await denyPublish(bobBrowser, presence, true);
+    await denyPublish(carolDevice, presence, true);
+    await denyPublish(aliceDevice, topic('presence', 'carol'), true);
+    retained.push([2, presence]);
+    const [online] = await Promise.all([message(bobBrowser, presence), aliceDevice.publishAsync(presence, 'online', { qos: 1, retain: true })]);
+    assert.equal(online.payload, 'online');
     const grants = [await subscribe(bobBrowser, topic('to', 'alice'), false),
         await subscribe(carolDevice, topic('to', 'alice'), false),
         await subscribe(carolDevice, topic('to', '+'), false)];
@@ -100,7 +109,13 @@ async function run() {
     assert.equal(own.payload, 'authorization check');
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.deepEqual(delivered, [], 'Unauthorized clients received an inbox publication');
-    await Promise.all([1, 2, 3].map(index => clients[index].endAsync()));
+    const lostPresence = message(bobBrowser, presence);
+    aliceDevice.stream.destroy();
+    assert.equal((await lostPresence.catch(error => { throw Error(`Abrupt disconnect: ${error.message}`); })).payload, 'offline');
+    const savedPresence = message(aliceBrowser, presence);
+    await subscribe(aliceBrowser, topic('presence', '+'), true);
+    assert.equal((await savedPresence.catch(error => { throw Error(`Retained offline: ${error.message}`); })).packet.retain, true);
+    await Promise.all([1, 3].map(index => clients[index].endAsync()));
     const inbox = topic('to', 'alice');
     await aliceBrowser.publishAsync(inbox, 'queued authorization check', { qos: 1 });
     const resumed = [1, 2, 3].map(index => {
@@ -117,6 +132,24 @@ async function run() {
     assert.deepEqual(await Promise.all(resumed.map(entry => entry.ready)), [true, true, true]);
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.deepEqual(resumed.map(entry => entry.receipts), [[], ['queued authorization check'], []]);
+    const recovered = message(clients[1], presence);
+    await clients[2].publishAsync(presence, 'online', { qos: 1, retain: true });
+    assert.equal((await recovered).payload, 'online');
+    const cleanOffline = message(clients[1], presence);
+    await clients[2].endAsync(false, { reasonCode: 4 });
+    assert.equal((await cleanOffline).payload, 'offline');
+    clients[2] = await mqtt.connectAsync(uri, options[2]);
+    const replaced = clients[2];
+    clients[2] = await mqtt.connectAsync(uri, options[2]);
+    try {
+        await clients[2].publishAsync(presence, 'online', { qos: 1, retain: true });
+        await new Promise(resolve => setTimeout(resolve, 750));
+        const replacementState = message(aliceBrowser, presence);
+        await subscribe(aliceBrowser, topic('presence', '+'), true);
+        const { payload, packet } = await replacementState;
+        assert.equal(payload, 'online');
+        assert.equal(packet.retain, true);
+    } finally { await replaced.endAsync(true); }
     console.log('PASS wildcard job publish, self-send, enrollment isolation, live and queued inbox isolation, and device-owned approval updates');
 }
 

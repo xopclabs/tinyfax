@@ -21,6 +21,7 @@ async function broker() {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await new Promise(resolve => server.once('listening', resolve));
     const published = [];
+    let acknowledgeAll = false;
     const options = { protocolVersion: 5 };
     server.on('connection', socket => {
         const send = packet => socket.send(mqtt.generate(packet, options));
@@ -35,12 +36,13 @@ async function broker() {
             }
             if (packet.cmd === 'publish') {
                 published.push(packet);
-                send({ cmd: 'puback', messageId: packet.messageId, reasonCode: packet.topic.includes('/0404') ? 135 : 0 });
+                const reasonCode = !acknowledgeAll && (published.length > 2 || packet.topic.includes('/0404')) ? 135 : 0;
+                setTimeout(() => send({ cmd: 'puback', messageId: packet.messageId, reasonCode }), 250);
             }
         });
         socket.on('message', data => parser.parse(data));
     });
-    return { server, receivers, published };
+    return { server, receivers, published, acknowledgeAll: () => { acknowledgeAll = true; } };
 }
 
 async function decrypt(job, privateKey) {
@@ -76,7 +78,7 @@ async function run() {
         if (exceptionDetails) throw new Error(result.description);
         return result.value;
     };
-    const { server, receivers, published } = await broker();
+    const { server, receivers, published, acknowledgeAll } = await broker();
     const waitFor = async expression => {
         for (let i = 0; i < 100; i++) {
             if (await evaluate(expression)) return;
@@ -321,9 +323,16 @@ async function run() {
         assert(before.pixels.slice(-imagePixels).every(pixel => pixel === 0));
         assert.deepEqual([...new Set(before.pixels)].sort((a, b) => a - b), [0, 255]);
         await click('#send-compose');
-        await waitFor(`document.querySelector('#compose-status').textContent.includes('Could not confirm sending to Lin')`);
-        assert.equal(await evaluate(`document.querySelector('#compose-status').textContent`), 'Could not confirm sending to Lin.');
-        assert.deepEqual(await preview(), before);
+        await waitFor(`document.querySelector('#compose-status').textContent === 'Sending…'`);
+        assert.equal(await evaluate(`document.querySelector('.editor-body').inert && document.querySelector('#send-compose').disabled`), true);
+        await waitFor(`document.querySelector('#send-compose').getAttribute('aria-label') === 'Sent'`);
+        assert.equal(await evaluate(`document.querySelector('#compose-status').textContent.includes('Lin')`), false);
+        await waitFor(`!document.querySelector('#empty-paper').hidden`);
+        await waitFor(`document.querySelector('#send-compose').textContent === 'Send'`);
+        await click('#add-text');
+        await evaluate(`(() => { const field = document.querySelector('#paper-text'); field.value = 'Density'; field.dispatchEvent(new Event('input')); })()`);
+        await addGrayImage();
+        await waitFor(`!document.querySelector('#send-compose').disabled`);
         assert.equal(published.length, 2);
         const received = new Set();
         for (const { topic, payload } of published) {
@@ -342,6 +351,8 @@ async function run() {
         await evaluate(`document.documentElement.dataset.printDensity = ${JSON.stringify(upgraded)}`);
         await click('#send-compose');
         await waitFor(`!document.querySelector('#send-compose').disabled`);
+        assert.equal(await evaluate(`document.querySelector('#compose-status').textContent`), 'Could not confirm sending.');
+        assert.equal(await evaluate(`document.querySelector('#empty-paper').hidden && !document.querySelector('.editor-body').inert`), true);
         const rollout = new Map(published.slice(2).map(({ topic, payload }) => [topic.split('/').at(-3), payload]));
         assert.equal(rollout.get(upgraded)[3], 2);
         assert.equal(rollout.get(upgraded)[171], 0);
@@ -356,7 +367,6 @@ async function run() {
             assert(next.every(({ payload }) => payload[3] === 2 && payload[171] === expected));
         };
         await checkDensity(0);
-        await click('#remove-element');
         await click('[aria-label="Select image"]');
         await click('#remove-element');
         await checkDensity(4);
@@ -366,6 +376,9 @@ async function run() {
         }
         await addGrayImage();
         await checkDensity(0);
+        acknowledgeAll();
+        await click('#send-compose');
+        await waitFor(`document.querySelector('#send-compose').getAttribute('aria-label') === 'Sent' && !document.querySelector('#empty-paper').hidden`);
         await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
         if (screenshots) {
             const reference = pathToFileURL(join(__dirname, '../../.scratch/tinyfax_prototype.html')).href;

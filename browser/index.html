@@ -11,6 +11,10 @@
 <form id="enrollment-form" class="settings-card"><label>Enrollment link or code <input id="enrollment-code" type="password" required maxlength="2048" autocomplete="off" spellcheck="false"></label><button type="submit">Connect</button></form>
 <button id="retry-enrollment" hidden>Retry enrollment</button>
 <output id="enrollment-status" aria-live="polite"></output></div></section>
+<div id="startup" class="startup">
+<div id="startup-loading" role="status" aria-label="Loading Tinyfax"><span aria-hidden="true"></span></div>
+<div id="startup-error" hidden><p id="startup-message" role="alert"></p><button id="startup-retry" type="button">Try again</button></div>
+</div>
 <main id="workspace" hidden>
 <aside id="people"><div id="multi-top" hidden><strong>Select recipients</strong><button id="cancel-multi">Cancel</button></div><div class="people-top"><h1>People</h1></div><div id="recipient"></div><output id="people-status" aria-live="polite"></output><div id="people-bottom" hidden><button id="open-paper">Compose</button></div></aside>
 <section id="paper" aria-label="Paper editor"><button id="back" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg> People</button>

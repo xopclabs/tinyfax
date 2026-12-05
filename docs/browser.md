@@ -7,7 +7,9 @@ An enrolled browser restores its member's browser MQTT credential and its own si
 
 The public page is usable outside the home LAN. It does not require a separate account database or an application backend: its broker connection authenticates the user. GitHub Pages hosts the sender at <https://xopclabs.github.io/tinyfax/>. The Pages workflow builds the static artifact with [`browser/build-pages.cjs`](../browser/build-pages.cjs). If the static host is unavailable, a fresh browser cannot necessarily load the site; this does not by itself disconnect printers already using MQTT.
 
-People includes the current member, who can send to their own printer. The sender names unconfirmed submissions without showing broker acknowledgments as delivery status. The product does not display incoming private messages or maintain chat history on the phone. The source of truth for printer output is the device; recipient metadata and public keys come from the protected network directory.
+People includes the current member, who can send to their own printer. Each row shows whether the printer is connected to MQTT. A saved state can appear for up to one second while presence refreshes. If fresh presence does not arrive, the row shows Unknown. Presence does not indicate print readiness or prevent sending.
+
+The Send button shows a fill while publications are pending and locks the canvas. After all attempts finish, at least one broker acknowledgment earns a brief checkmark and clears the canvas. The checkmark does not confirm delivery or printing. If none are acknowledged, the sender keeps the draft and shows an error. The product does not display incoming private messages or maintain chat history on the phone. The source of truth for printer output is the device; recipient metadata and public keys come from the protected network directory.
 
 ## Browser secrets and keys
 

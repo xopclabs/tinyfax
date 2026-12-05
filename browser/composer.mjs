@@ -5,7 +5,7 @@ import { getSigningPair, requestResult } from './sender.js';
 const get = id => document.getElementById(id);
 const bench = { root: 'tinyfax-test/secure-v1', member: '01' + '00'.repeat(15), signer: '03' + '00'.repeat(15) };
 let identity = bench;
-let approvalCheckFailed = false;
+let restoring = true, startupError = '';
 let memberDirectory;
 const signingScope = () => identity === bench ? 'signer' : `${identity.root}/${identity.member}`;
 const toHex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -41,7 +41,7 @@ function toggle(id) {
     canSend();
 }
 function openPaper() { get('workspace').classList.add('paper-open'); get('back').focus(); }
-function personButton(id, name) {
+function personButton(id, name, presence) {
     const button = document.createElement('button');
     button.type = 'button';
     const avatar = document.createElement('span');
@@ -59,6 +59,13 @@ function personButton(id, name) {
     heading.append(label);
     details.append(heading);
     button.append(avatar, details);
+    if (presence) {
+        const dot = document.createElement('span');
+        dot.className = 'presence-dot';
+        dot.setAttribute('role', 'img');
+        button.append(dot);
+        paintPresence(button, presence);
+    }
     button.dataset.id = id;
     if ((own && identity === bench) || !recipients.get(id).key) {
         button.disabled = true;
@@ -255,10 +262,37 @@ async function enrollBrowser() {
     watchMembers();
 }
 
+function paintPresence(row, state) {
+    const dot = row.querySelector('.presence-dot');
+    if (!dot) return;
+    dot.dataset.state = state;
+    dot.setAttribute('aria-label', state[0].toUpperCase() + state.slice(1));
+}
+
 function watchMembers() {
     if (!identity.approved || memberDirectory) return;
     const current = identity;
     const memberTopic = `${current.root}/members`, prefix = `${current.root}/encryption/`;
+    const presencePrefix = `${current.root}/presence/`;
+    const cacheKey = `tinyfax-presence:${current.root}/${current.member}`;
+    let saved = {};
+    try {
+        const stored = JSON.parse(localStorage.getItem(cacheKey));
+        if (stored && typeof stored === 'object' && !Array.isArray(stored)) saved = stored;
+    } catch { /* Storage is optional. */ }
+    const fresh = new Map();
+    const presenceRefreshMs = 1000;
+    let cacheVisible = true, cacheTimer;
+    const presenceFor = id => fresh.get(id) ?? (cacheVisible && ['online', 'offline'].includes(saved[id]) ? saved[id] : 'unknown');
+    const paintDots = () => {
+        for (const row of get('recipient').children) paintPresence(row, presenceFor(row.dataset.id));
+    };
+    const startRefresh = () => {
+        clearTimeout(cacheTimer);
+        cacheVisible = true;
+        paintDots();
+        cacheTimer = setTimeout(() => { cacheVisible = false; paintDots(); }, presenceRefreshMs);
+    };
     let members = new Map(), keys = new Map(), pending = Promise.resolve();
     const client = memberDirectory = mqtt.connect('wss://mqtt.flespi.io/mqtt', {
         protocolVersion: 5, username: current.secret, clean: true, reconnectPeriod: 3000, connectTimeout: 7000,
@@ -266,7 +300,7 @@ function watchMembers() {
     credential = current.secret;
     const repaint = () => {
         const existing = new Map(Array.from(get('recipient').children, row => [row.dataset.id, row]));
-        for (const [id] of recipients) if (!members.has(id) || !keys.has(id)) {
+        for (const [id] of recipients) if (!members.has(id)) {
             recipients.delete(id);
             selection.delete(id);
             existing.get(id)?.remove();
@@ -277,32 +311,48 @@ function watchMembers() {
         printerMember.textContent = printerMember.hidden ? '' : memberName;
         for (const [id, name] of members) {
             const key = keys.get(id);
-            if (!key) continue;
+            if (!key) selection.delete(id);
             const previous = recipients.get(id);
             recipients.set(id, { name, ...key });
-            if (!previous || previous.name !== name) {
-                const row = personButton(id, name);
+            if (!previous || previous.name !== name || Boolean(previous.key) !== Boolean(key)) {
+                const row = personButton(id, name, presenceFor(id));
                 if (previous) existing.get(id)?.replaceWith(row);
                 else get('recipient').append(row);
             }
         }
+        if (!cacheTimer && recipients.size) startRefresh();
         get('people-status').textContent = recipients.size ? '' : 'Waiting for the member directory…';
         canSend();
     };
     client.on('connect', () => {
+        client.subscribeAsync(`${presencePrefix}+`, { qos: 1 }).catch(() => {});
         client.subscribeAsync([memberTopic, `${prefix}+`], { qos: 1 }).catch(() => {
             get('people-status').textContent = 'Could not load recipients.';
         });
     });
     client.on('close', () => {
         pending = pending.then(() => {
-            members = new Map(); keys = new Map(); repaint();
+            fresh.clear();
+            selection.clear();
+            keys.clear();
+            startRefresh();
+            repaint();
             get('people-status').textContent = 'Reconnecting to the messaging server…';
         });
     });
     client.on('error', () => { get('people-status').textContent = 'Could not load recipients.'; });
     client.on('message', (topic, bytes) => {
         pending = pending.then(async () => {
+            if (topic.startsWith(presencePrefix)) {
+                const id = topic.slice(presencePrefix.length), value = bytes.toString();
+                if (!validId(id)) return;
+                const state = ['online', 'offline'].includes(value) ? value : 'unknown';
+                fresh.set(id, state);
+                saved[id] = state;
+                try { localStorage.setItem(cacheKey, JSON.stringify(saved)); } catch { /* Storage is optional. */ }
+                paintDots();
+                return;
+            }
             let record;
             try { if (bytes.length <= 8192) record = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* Treat malformed records as unavailable. */ }
             if (topic === memberTopic) {
@@ -361,7 +411,6 @@ get('enrollment-form').addEventListener('submit', event => {
 });
 
 get('retry-enrollment').addEventListener('click', () => {
-    if (approvalCheckFailed) { location.reload(); return; }
     if (identity !== bench && !identity.approved) void attemptEnrollment();
 });
 get('save-sender')?.addEventListener('click', () => {
@@ -385,7 +434,17 @@ get('back').addEventListener('click', () => {
     get('recipient').firstElementChild?.focus();
 });
 narrow.addEventListener('change', () => { multi = false; canSend(); });
+get('startup-retry').addEventListener('click', () => location.reload());
 function route() {
+    const startup = restoring || Boolean(startupError);
+    get('startup').hidden = !startup;
+    if (startup) {
+        for (const id of ['enrollment', 'workspace', 'settings', 'settings-nav']) get(id).hidden = true;
+        get('startup-loading').hidden = Boolean(startupError);
+        get('startup-error').hidden = !startupError;
+        get('startup-message').textContent = startupError;
+        return;
+    }
     const needsEnrollment = !identity.approved && (!benchEnabled || identity !== bench);
     const settings = !needsEnrollment && location.hash === '#settings';
     get('enrollment').hidden = !needsEnrollment;
@@ -408,7 +467,7 @@ addText.disabled = true;
 Promise.all(['', 'bold ', 'italic ', 'italic bold '].map(style => document.fonts.load(`${style}24px "DejaVu Sans"`)))
     .then(() => { addText.disabled = false; })
     .catch(() => { get('editor-status').textContent = 'Could not load the print font. Reload to try again.'; });
-mountEditor((bytes, density) => { raster = bytes; draftDensity = density; canSend(); });
+const editor = mountEditor((bytes, density) => { raster = bytes; draftDensity = density; canSend(); });
 get('send-compose').addEventListener('click', async () => {
     if (sending || !selection.size || !credential || !raster) return;
     const { root: base, member: sender, signer } = identity;
@@ -419,8 +478,13 @@ get('send-compose').addEventListener('click', async () => {
     const selectedDensity = draftDensity;
     const secret = credential;
     const status = get('compose-status');
+    const button = get('send-compose');
+    const locked = [get('people'), ...document.querySelectorAll('.editor-body, .insert-actions'), get('undo'), get('redo')];
     sending = true;
+    editor.lock();
+    for (const element of locked) element.inert = true;
     canSend();
+    button.dataset.feedback = 'pending';
     status.textContent = 'Sending…';
     const results = await Promise.all(snapshot.map(async ([recipient, entry]) => {
         try {
@@ -435,8 +499,26 @@ get('send-compose').addEventListener('click', async () => {
             return [entry.name, true];
         } catch { return [entry.name, false]; }
     }));
-    const unconfirmed = results.filter(([, ok]) => !ok).map(([name]) => name).join(', ');
-    status.textContent = unconfirmed ? `Could not confirm sending to ${unconfirmed}.` : '';
+    if (results.some(([, ok]) => ok)) {
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            button.style.setProperty('--send-fill-start', getComputedStyle(button).backgroundSize);
+            button.dataset.feedback = 'finish';
+            await new Promise(resolve => setTimeout(resolve, 170));
+            button.style.removeProperty('--send-fill-start');
+        }
+        button.dataset.feedback = 'sent';
+        button.textContent = '✓';
+        button.setAttribute('aria-label', 'Sent');
+        status.textContent = '';
+        editor.clear();
+        await new Promise(resolve => setTimeout(resolve, 550));
+        button.textContent = 'Send';
+        button.removeAttribute('aria-label');
+    } else {
+        status.textContent = 'Could not confirm sending.';
+    }
+    delete button.dataset.feedback;
+    for (const element of locked) element.inert = false;
     sending = false;
     canSend();
 });
@@ -466,16 +548,12 @@ async function restoreIdentity() {
         route();
         let revoked = false;
         if (candidate.approved) {
-            get('enrollment-status').textContent = 'Checking browser approval…';
             try {
                 identity.approved = await checkSavedApproval(candidate);
                 revoked = !identity.approved;
             } catch {
                 if (!handoff) {
-                    approvalCheckFailed = true;
-                    get('enrollment-status').textContent = 'Could not check this browser’s approval. Check your connection and try again.';
-                    get('retry-enrollment').textContent = 'Try again';
-                    get('retry-enrollment').hidden = false;
+                    startupError = 'Could not check this browser’s approval. Check your connection and try again.';
                     return;
                 }
             }
@@ -485,7 +563,11 @@ async function restoreIdentity() {
             if (location.hash === '#enroll') history.replaceState(null, '', '#compose');
             get('settings-status').textContent = 'Browser enrolled.';
             watchMembers();
-        } else if (handoff) await attemptEnrollment();
+        } else if (handoff) {
+            restoring = false;
+            route();
+            await attemptEnrollment();
+        }
         else {
             get('retry-enrollment').hidden = false;
             get('enrollment-status').textContent = revoked
@@ -502,6 +584,12 @@ async function restoreIdentity() {
     }
     get('people-status').textContent = 'Open the enrollment link from your printer’s Settings.';
 }
-restoreIdentity().catch(error => {
-    get('enrollment-status').textContent = get('settings-status').textContent = get('people-status').textContent = error.message;
+restoreIdentity().catch(() => {
+    startupError = 'Could not open Tinyfax. Try again.';
+}).finally(() => {
+    restoring = false;
+    route();
+    const view = document.querySelector('#workspace:not([hidden]), #settings:not([hidden]), #enrollment:not([hidden])');
+    view?.classList.add('startup-enter');
+    if (view) setTimeout(() => view.classList.remove('startup-enter'), 900);
 });

@@ -25,11 +25,11 @@ function memberRules(root, member) {
     return {
         browser: [rule(`${root}/members`, 'subscribe'), rule(path('encryption', '+'), 'subscribe'),
             rule(path('signing', member), 'subscribe'), rule(path('to', '+'), 'publish'),
-            rule(path('enroll', member), 'publish')],
+            rule(path('enroll', member), 'publish'), rule(path('presence', '+'), 'subscribe')],
         device: [rule(`${root}/members`, 'subscribe'), rule(path('to', member), 'subscribe'),
             rule(path('enroll', member), 'subscribe'), rule(path('signing', '+'), 'subscribe'),
             rule(path('signing', member), 'publish'), rule(path('encryption', member), 'publish'),
-            rule(request, 'subscribe'), rule(status, 'publish'), rule(upload, 'subscribe'), rule(acknowledgment, 'publish')],
+            rule(request, 'subscribe'), rule(status, 'publish'), rule(path('presence', member), 'publish'), rule(upload, 'subscribe'), rule(acknowledgment, 'publish')],
     };
 }
 

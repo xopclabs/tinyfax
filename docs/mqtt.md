@@ -23,12 +23,13 @@ The bench member network uses `tinyfax-test/members-v1` as its provisioned root.
 | `signing/<member>` | That printer | Printers and that member's browsers | Yes |
 | `enroll/<member>` | That member's browsers | That printer | No |
 | `to/<member>` | Enrolled or provisioned browser credentials | That printer | No |
+| `presence/<member>` | That printer | Enrolled browsers | Yes |
 | `firmware/request/<member>` | Firmware administrator | That printer | Yes |
 | `firmware/status/<member>` | That printer | Firmware administrator and scoped developer | Yes |
 | `firmware/upload/<member>` | Scoped developer | That printer | No |
 | `firmware/upload-ack/<member>` | That printer | Scoped developer | No |
 
-The ACL permits a browser credential to publish to every inbox. The receiver does not infer the sender from that permission. It verifies the claimed sender against an approved browser signing key. There is no application-level job receipt or general presence topic in this path. Carol's experimental P21 telemetry is separate from release status and is not part of the repository firmware.
+The ACL permits a browser credential to publish to every inbox. The receiver does not infer the sender from that permission. It verifies the claimed sender against an approved browser signing key. There is no application-level job receipt. Printer presence contains only `online` or `offline`. The printer publishes retained QoS 1 `online` on management connect and registers a retained QoS 1 `offline` Last Will. Presence does not reflect P21 readiness. Grant the presence permission before updating a device, because flespi can reject CONNECT when the credential cannot publish the Last Will.
 
 [`tools/member-acl.cjs`](../tools/member-acl.cjs) defines the scoped rules; [`tools/create-member-credentials.cjs`](../tools/create-member-credentials.cjs) provisions a device and browser token. Browsers enrolled for the same member share the browser token but have independent signing keys. A successful SUBACK does not prove that a client receives messages: flespi can grant the subscription and filter delivery. Verify isolation by testing message visibility. The [firmware OTA results](../openspec/changes/archive/2026-11-30-request-firmware-updates/results.md) record the live firmware ACL checks.
 

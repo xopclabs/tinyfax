@@ -8,6 +8,12 @@ Tinyfax connects members' browsers to recipients' printers.
 A diagnostic payload used to verify delivery to a recipient's device without printing.
 _Avoid_: Print job
 
+**Printer presence**:
+Whether a member's printer is connected to the MQTT broker. It does not indicate whether the printer is ready to produce paper output.
+
+**Broker acknowledgment**:
+Confirmation that the broker accepted a publication. It does not confirm device receipt or paper output.
+
 **Device receipt**:
 The recipient's ESP32 received the message. This does not mean it accepted a print job or produced paper output.
 _Avoid_: Broker acknowledgment, print confirmation

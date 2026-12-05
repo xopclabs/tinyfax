@@ -19,7 +19,7 @@ async function run() {
     const raw = Buffer.from(await crypto.subtle.exportKey('raw', key.publicKey)).toString('hex');
     const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', js: 'text/javascript', ttf: 'font/ttf' };
     const requests = [], jobs = [], enrollment = [];
-    let approve = false, revoked = false;
+    let approve = false, revoked = false, publishPresence = true, approvalDelay = 0;
     const http = createServer((req, response) => {
         requests.push(req.url);
         const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -38,9 +38,13 @@ async function run() {
             if (p.cmd === 'subscribe') {
                 send({ cmd: 'suback', messageId: p.messageId, granted: p.subscriptions.map(() => 1) });
                 for (const { topic } of p.subscriptions) {
+                    if (publishPresence && topic === `${root}/presence/+`) send({ cmd: 'publish', topic: `${root}/presence/${member}`, payload: 'online', retain: true });
                     if (topic === `${root}/members`) record(topic, { members: [{ id: member, name: 'Carol' }] });
                     if (topic === `${root}/encryption/+`) record(`${root}/encryption/${member}`, { id: '02'.repeat(16), key: raw });
-                    if (topic === `${root}/signing/${member}` && approve && enrollment.length) record(topic, { keys: revoked ? [] : [enrollment.at(-1)] });
+                    if (topic === `${root}/signing/${member}` && approve && enrollment.length) {
+                        if (approvalDelay) setTimeout(() => record(topic, { keys: revoked ? [] : [enrollment.at(-1)] }), approvalDelay);
+                        else record(topic, { keys: revoked ? [] : [enrollment.at(-1)] });
+                    }
                 }
             }
             if (p.cmd !== 'publish') return;
@@ -121,13 +125,14 @@ async function run() {
         assert.equal(enrollment.length, 2);
         await page.setViewportSize({ width: 1280, height: 900 });
         await page.locator('#settings a[href="#compose"]').click();
-        const self = page.getByRole('button', { name: 'Carol (you)' });
+        const self = page.locator('#recipient button').filter({ hasText: 'Carol (you)' });
+        await self.locator('[aria-label="Online"]').waitFor();
         await self.click();
         assert.equal(await self.getAttribute('aria-pressed'), 'true');
         assert.equal(await page.locator('#my-printer, .status-dot, .print-counts').count(), 0);
         await page.getByRole('button', { name: 'Add text' }).click();
         await page.getByRole('button', { name: 'Send', exact: true }).click();
-        await page.waitForFunction(() => document.querySelector('#compose-status').textContent === '' && !document.querySelector('#send-compose').disabled);
+        await page.waitForFunction(() => document.querySelector('#compose-status').textContent === '' && !document.querySelector('#empty-paper').hidden && document.querySelector('#send-compose').textContent === 'Send');
         assert.equal(jobs.length, 1);
         assert.equal(jobs[0].topic, `${root}/to/${member}`);
         await page.setViewportSize({ width: 390, height: 780 });
@@ -135,6 +140,16 @@ async function run() {
         await page.locator('#paper').waitFor({ state: 'visible' });
         assert.equal(await page.locator('#targets').innerText(), 'Carol');
         assert.deepEqual(errors, []);
+        await page.setViewportSize({ width: 1280, height: 900 });
+        publishPresence = false;
+        approvalDelay = 600;
+        await page.reload();
+        await page.getByRole('status', { name: 'Loading Tinyfax' }).waitFor({ timeout: 500 });
+        assert.equal(await page.getByRole('heading', { name: 'Connect this browser' }).isVisible(), false);
+        approvalDelay = 0;
+        await self.locator('[aria-label="Online"]').waitFor();
+        await self.locator('[aria-label="Unknown"]').waitFor({ timeout: 5000 });
+        publishPresence = true;
         const fresh = await browser.newPage();
         await fresh.addInitScript(redirectBroker, http.address().port);
         await fresh.goto(`${url}#${code}`);

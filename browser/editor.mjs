@@ -319,4 +319,12 @@ export function mountEditor(onRaster) {
         if (!event.target.closest('.element,#paper-text')) select(null);
     });
     render();
+    return {
+        lock() { imageVersion++; stopText(); },
+        clear() {
+            draft = [];
+            undo.length = redo.length = 0;
+            select(null);
+        },
+    };
 }

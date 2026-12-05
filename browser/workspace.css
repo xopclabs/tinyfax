@@ -24,7 +24,35 @@ main { height:calc(100dvh - var(--header)); display:grid; grid-template-columns:
 #people h1 { font-size:21px; letter-spacing:-.4px; }
 #recipient { overflow:auto; flex:1; min-height:0; padding:0 12px 18px; }
 #recipient button { display:flex; align-items:center; gap:11px; width:100%; min-height:64px; margin-bottom:5px; padding:13px 12px; border-color:transparent; border-radius:11px; text-align:left; touch-action:pan-y; user-select:none; }
+body:has(#startup:not([hidden])) #settings-nav { display:none; }
+.startup { display:grid; place-items:center; min-height:calc(100dvh - var(--header)); text-align:center; }
+#startup-loading span { display:block; width:72px; height:72px; border:9px solid #18845133; border-top-color:var(--accent); border-radius:50%; animation:startup-spin 700ms linear infinite; }
+@keyframes startup-spin { to { transform:rotate(1turn); } }
+.startup-enter:not(#workspace), #workspace.startup-enter :is(#strip,.people-top,.insert-actions,#undo,#redo,#send-compose:not([data-feedback]),#recipient) {
+    animation:startup-enter 360ms cubic-bezier(.2,.7,.25,1) both;
+}
+#workspace.startup-enter .preview { animation:startup-backdrop 360ms ease-out both; }
+#workspace.startup-enter #strip { animation-delay:85ms; }
+#workspace.startup-enter .people-top { animation-delay:170ms; }
+#workspace.startup-enter :is(.insert-actions,#undo,#redo,#send-compose:not([data-feedback])) {
+    animation-delay:255ms;
+    --startup-rise:0px;
+}
+#workspace.startup-enter button:disabled { --startup-opacity:.48; }
+#workspace.startup-enter #recipient { animation-delay:340ms; }
+@keyframes startup-backdrop { from { background-color:transparent; border-color:transparent; } }
+@keyframes startup-enter {
+    from { opacity:0; transform:translateY(var(--startup-rise, 12px)) scale(.98); }
+    to { opacity:var(--startup-opacity, 1); transform:none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    #startup-loading span, .startup-enter:not(#workspace), #workspace.startup-enter .preview,
+    #workspace.startup-enter :is(#strip,.people-top,.insert-actions,#undo,#redo,#send-compose:not([data-feedback]),#recipient) { animation:none; }
+}
 .person-details { min-width:0; flex:1; }
+.presence-dot { flex:0 0 9px; height:9px; border:1px solid #87938d; border-radius:50%; }
+.presence-dot[data-state="online"] { background:#188451; border-color:#188451; }
+.presence-dot[data-state="offline"] { background:#87938d; }
 .person-heading { display:flex; align-items:center; gap:7px; font-weight:720; }
 .person-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #enrollment { padding:32px 16px; }
@@ -93,6 +121,36 @@ canvas { display:block; width:100%; height:auto; }
 #image-size { color:var(--ink); }
 .inspector-fields input:not([type=color]),.inspector-fields select,.settings-card input { min-width:0; width:100%; padding:8px; border:1px solid var(--hair); border-radius:8px; background:white; color:var(--ink); }
 #send-compose { min-width:72px; background:var(--accent); color:white; border-color:var(--accent); }
+#send-compose[data-feedback] {
+    opacity:1;
+    background-image:linear-gradient(90deg, #0004, #0007 92%, #0009);
+    background-repeat:no-repeat;
+    background-size:100% 100%;
+}
+#send-compose[data-feedback="pending"] { animation:send-fill 4s cubic-bezier(.15,.65,.25,1) both; }
+#send-compose[data-feedback="finish"] { animation:send-finish 170ms ease-out both; }
+#send-compose[data-feedback="sent"] {
+    background-image:none;
+    background-color:#0d7443;
+    border-color:#0d7443;
+    font-size:1.28em;
+    line-height:1;
+    animation:send-confirm 420ms ease-out both;
+}
+@keyframes send-fill {
+    0% { background-size:0 100%; }
+    18% { background-size:55% 100%; }
+    100% { background-size:90% 100%; }
+}
+@keyframes send-finish { from { background-size:var(--send-fill-start, 0% 100%); } to { background-size:100% 100%; } }
+@keyframes send-confirm {
+    0% { transform:scale(.94); box-shadow:0 0 0 0 #18845166; }
+    35% { transform:scale(1.09); }
+    100% { transform:scale(1); box-shadow:0 0 0 9px #18845100; }
+}
+@media (prefers-reduced-motion: reduce) {
+    #send-compose[data-feedback] { animation:none; }
+}
 #back { display:none; }
 #settings { min-height:calc(100dvh - var(--header)); padding:36px 16px; background:#f6f8f8; }
 .settings-inner { max-width:650px; margin:auto; }

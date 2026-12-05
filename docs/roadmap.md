@@ -16,6 +16,8 @@ The milestones below describe what to deliver and how to verify it. Use OpenSpec
 4. [x] **Display accepted jobs on a PC.** Build test firmware and a PC CLI or app that replace only printing. Keep the browser, MQTT broker, and secure job path unchanged. The ESP32 verifies the signature and decrypts with its device-held key. It sends the accepted raster over USB serial for the PC to display. The PC does not need the device's private key.
 5. [ ] **Deploy the sender and test messaging without a printer.** Send text and image jobs to a remote ESP32 with the sender's ESP32 off. Verify that the PC displays the expected raster and that the browser distinguishes broker acknowledgment from device receipt.
 
+6. [ ] **Show printer presence and confirm sending.** Show each member's MQTT presence in People. Confirm broker acceptance in the Send button without implying the job printed. Keep the draft if sending fails.
+
 ## 3. Make the appliance work with the P21
 
 Start after the browser UI review and paper-free messaging demo are complete, and once the breakout boards are soldered.
@@ -32,4 +34,6 @@ The first three steps can start after milestone 2 without the breakout boards. C
 1. [ ] **Make membership and browser setup repeatable.** Give the administrator a provisioning workflow that adds members without redeploying clients. Let owners enroll, replace, and revoke browsers through their printer, even after losing all browser data.
 2. [ ] **Make local recovery usable.** Provide authenticated local setup and a recovery AP. Verify that owners can change Wi-Fi, block senders, and diagnose connectivity without administrator help.
 3. [x] **Make firmware updates safe.** Verify administrator-requested OTA and rollback on Carol. Use verified HTTPS and the configured GitHub release repository. Preserve printer identity and setup.
-4. [ ] **Hand off two units.** Have both households send text and images with their own printers off. Exercise offline recipient delivery within broker limits, and have owners try browser and Wi-Fi recovery without developer help.
+4. [ ] **Move the sender from GitHub Pages to the VPS.** Serve the static sender over HTTPS and keep print traffic on the managed MQTT broker. Plan the origin change so existing enrolled browsers can regain access and printers issue enrollment links for the new URL. Verify sending and enrollment before retiring Pages.
+5. [ ] **Add administrator telemetry and logs.** Record boot and reset events, Wi-Fi and clock recovery, MQTT connection failures, and printer readiness and job outcomes. Verify that the administrator can diagnose a recovery failure without access to the printer. Restrict access and exclude credentials and message content.
+6. [ ] **Hand off two units.** Have both households send text and images with their own printers off. Exercise offline recipient delivery within broker limits, and have owners try browser and Wi-Fi recovery without developer help.
