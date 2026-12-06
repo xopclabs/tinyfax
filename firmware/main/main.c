@@ -32,6 +32,7 @@
 #include "member_enrollment.h"
 #include "member_settings.h"
 #include "setup_qr.h"
+#include "settings_reset.h"
 
 static const char *tag = "tinyfax";
 static const char *inbox = "tinyfax-test/inbox/bob/from/alice";
@@ -94,7 +95,7 @@ extern int tinyfax_mqtt_enqueue_online(esp_mqtt_client_handle_t client, const ch
 
 static void presence_tick(esp_mqtt_client_handle_t client)
 {
-    static unsigned attempted_connection;
+    static unsigned attempted_connection, named_connection;
     static TickType_t last_attempt;
     static TickType_t retry_interval;
     unsigned connection = atomic_load(&presence_connection);
@@ -103,6 +104,13 @@ static void presence_tick(esp_mqtt_client_handle_t client)
     attempted_connection = connection;
     last_attempt = now;
     retry_interval = pdMS_TO_TICKS(tinyfax_mqtt_enqueue_online(client, presence_topic) >= 0 ? 10000 : 1000);
+    if (!tf_reset_active() && named_connection != connection) {
+        char name[TF_DISPLAY_NAME_SIZE], topic[TF_MEMBER_TOPIC_MAX];
+        if (tf_settings_display_name(name)) {
+            snprintf(topic, sizeof(topic), "%s/name/%s", tf_member.root, tf_member.id);
+            if (esp_mqtt_client_enqueue(client, topic, name, 0, 1, true, true) >= 0) named_connection = connection;
+        }
+    }
 }
 
 static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -119,7 +127,8 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         } else if (id == MQTT_EVENT_DISCONNECTED) atomic_store(&diagnostics_online, false);
 #endif
         tf_member_mqtt_event(event);
-        tf_enrollment_event(event);
+        tf_reset_event(event);
+        if (!tf_reset_active()) tf_enrollment_event(event);
         tf_update_event(event);
         return;
     }
@@ -296,6 +305,7 @@ void app_main(void)
     tf_update_start_boot_deadline();
     ESP_ERROR_CHECK(nvs_flash_init());
     tf_member_load();
+    if (tf_member.id[0]) ESP_ERROR_CHECK(tf_reset_init() ? ESP_OK : ESP_FAIL);
     struct settings settings = {0};
     load_settings(&settings);
 #ifdef TINYFAX_P21
@@ -339,13 +349,20 @@ void app_main(void)
             ESP_LOGW(tag, "Could not advertise local Tinyfax hostname");
         } else ESP_LOGI(tag, "Local Tinyfax app: http://%s.local/", hostname);
     }
+#ifdef TINYFAX_P21
+    bool setup_sheet_queued = false;
+#endif
     while (!(xEventGroupWaitBits(network, has_ip, pdFALSE, pdTRUE, pdMS_TO_TICKS(250)) & has_ip)) {
         if (tf_member.id[0]) tf_settings_tick();
-#ifndef TINYFAX_P21
+#ifdef TINYFAX_P21
+        if (!setup_sheet_queued && tf_settings_needs_setup_sheet() && p21_usb_ready()) setup_sheet_queued = tf_setup_qr_enqueue();
+#else
         char command;
         if (usb_serial_jtag_read_bytes(&command, 1, 0) == 1) preview_command(command);
 #endif
     }
+
+    if (tf_member.id[0]) tf_settings_wifi_succeeded();
 
     esp_sntp_config_t ntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     ESP_ERROR_CHECK(esp_netif_sntp_init(&ntp));
@@ -428,9 +445,10 @@ void app_main(void)
 
     for (;;) {
         if (tf_member.id[0]) {
+            tf_reset_tick(client);
             presence_tick(client);
             tf_member_mqtt_tick();
-            tf_enrollment_tick();
+            if (!tf_reset_active()) tf_enrollment_tick();
             tf_settings_tick();
         }
         else tf_directory_tick();

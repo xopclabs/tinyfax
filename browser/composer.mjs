@@ -273,7 +273,8 @@ function watchMembers() {
     if (!identity.approved || memberDirectory) return;
     const current = identity;
     const memberTopic = `${current.root}/members`, prefix = `${current.root}/encryption/`;
-    const presencePrefix = `${current.root}/presence/`;
+    const presencePrefix = `${current.root}/presence/`, namePrefix = `${current.root}/name/`;
+    const displayNames = new Map();
     const cacheKey = `tinyfax-presence:${current.root}/${current.member}`;
     let saved = {};
     try {
@@ -321,11 +322,12 @@ function watchMembers() {
             selection.delete(id);
             existing.get(id)?.remove();
         }
-        const memberName = members.get(current.member);
+        const memberName = members.has(current.member) ? displayNames.get(current.member) ?? members.get(current.member) : undefined;
         const printerMember = get('printer-member');
         printerMember.hidden = !memberName || memberName === current.member;
         printerMember.textContent = printerMember.hidden ? '' : memberName;
-        for (const [id, name] of members) {
+        for (const [id, directoryName] of members) {
+            const name = displayNames.get(id) ?? directoryName;
             const key = keys.get(id);
             if (!key) selection.delete(id);
             const previous = recipients.get(id);
@@ -343,13 +345,14 @@ function watchMembers() {
     };
     client.on('connect', () => {
         client.subscribeAsync(`${presencePrefix}+`, { qos: 1 }).catch(() => {});
-        client.subscribeAsync([memberTopic, `${prefix}+`], { qos: 1 }).catch(() => {
+        client.subscribeAsync([memberTopic, `${prefix}+`, `${namePrefix}+`], { qos: 1 }).catch(() => {
             get('people-status').textContent = 'Could not load recipients.';
         });
     });
     client.on('close', () => {
         pending = pending.then(() => {
             fresh.clear();
+            displayNames.clear();
             selection.clear();
             keys.clear();
             startRefresh();
@@ -371,6 +374,16 @@ function watchMembers() {
                 saved[id] = record;
                 try { localStorage.setItem(cacheKey, JSON.stringify(saved)); } catch { /* Storage is optional. */ }
                 paintDots();
+                return;
+            }
+            if (topic.startsWith(namePrefix)) {
+                const id = topic.slice(namePrefix.length);
+                if (!validId(id)) return;
+                let name;
+                try { if (bytes.length <= 192) name = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* Invalid names fall back to the directory. */ }
+                if (name && name.trim() === name && [...name].length <= 48 && !/[\x00-\x1f\x7f-\x9f]/.test(name)) displayNames.set(id, name);
+                else displayNames.delete(id);
+                repaint();
                 return;
             }
             let record;

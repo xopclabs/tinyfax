@@ -39,6 +39,12 @@ bool p21_usb_enqueue(const struct tf_job *job)
     return ok;
 }
 
+bool p21_usb_enqueue_setup(uint8_t *raster, size_t length)
+{
+    const struct tf_job setup = {.setup_sheet = true, .preview_raster = raster, .preview_length = length};
+    return p21_usb_enqueue(&setup);
+}
+
 static void release_job(struct tf_job *job)
 {
     if (job->spool) {
@@ -104,14 +110,17 @@ void p21_usb_status(char *out, size_t capacity)
     xSemaphoreGive(queue_lock);
 }
 
-static void report_submission(bool accepted, bool ok)
+static void report_submission(bool accepted, bool ok, bool setup_sheet)
 {
     xSemaphoreTake(queue_lock, portMAX_DELAY);
-    if (!accepted) ++declined;
-    else if (ok) ++completed;
-    else ++interrupted;
     submitting = false;
-    latest = !accepted ? "declined" : ok ? "usb_submission_complete" : "usb_submission_interrupted";
+    if (setup_sheet) latest = ok ? "setup_sheet_complete" : "setup_sheet_interrupted";
+    else {
+        if (!accepted) ++declined;
+        else if (ok) ++completed;
+        else ++interrupted;
+        latest = !accepted ? "declined" : ok ? "usb_submission_complete" : "usb_submission_interrupted";
+    }
     xSemaphoreGive(queue_lock);
 }
 
@@ -307,7 +316,8 @@ static void printer_task(void *arg)
         if (ready != was_ready) set_available(ready);
         struct tf_job job;
         if (ready && !usb.gone && take_job(&job)) {
-            bool accepted = tf_member_mqtt_accept_print(&job);
+            bool setup_sheet = job.setup_sheet;
+            bool accepted = setup_sheet || tf_member_mqtt_accept_print(&job);
             bool ok = false;
             if (accepted) {
                 if (job.spool) ok = p21_submit_stream(&transport, tf_spooled_job_read, &job, job.height, job.density);
@@ -321,7 +331,7 @@ static void printer_task(void *arg)
                 } else recovery.last_attempt = xTaskGetTickCount();
             }
             release_job(&job);
-            report_submission(accepted, ok);
+            report_submission(accepted, ok, setup_sheet);
         }
     }
 }

@@ -1,6 +1,6 @@
 const get = id => document.getElementById(id);
 let pin = '', view, managed = false, loading = false, lastState;
-const screens = ['unlock', 'wifi', 'choose-pin', 'waiting', 'handoff', 'manage'];
+const screens = ['unlock', 'choose-name', 'wifi', 'choose-pin', 'waiting', 'handoff', 'manage'];
 const status = message => { get('settings-status').textContent = message; };
 function show(screen) {
     view = screen;
@@ -27,7 +27,8 @@ async function send(action, fields = {}) {
 function describe(state) {
     get('local-title').textContent = state.complete ? 'Printer Settings' : 'Printer setup';
     get('setup-state').textContent = state.locked ? 'Unlock the printer on your home network.' : state.complete
-        ? (state.online ? 'Online' : 'Offline') : !state.wifi ? 'Step 1 of 3 · Wi-Fi' : !state.pin ? 'Step 2 of 3 · Printer PIN' : 'Step 3 of 3 · Browser enrollment';
+        ? (state.online ? 'Online' : 'Offline') : !state.named && !state.pin ? 'Step 1 of 4 · Display name'
+            : !state.wifi ? 'Step 2 of 4 · Wi-Fi' : !state.pin ? 'Step 3 of 4 · Printer PIN' : 'Step 4 of 4 · Browser enrollment';
 }
 function handoff(data) {
     const url = new URL(data.url);
@@ -63,6 +64,7 @@ async function refresh() {
     describe(state);
     if (state.locked) { show('unlock'); return; }
     get('hosted').href = state.url;
+    if (!state.named && !state.pin && !state.complete) { show('choose-name'); return; }
     if (!state.wifi && !state.complete) { show('wifi'); return; }
     if (!state.pin) { show('choose-pin'); return; }
     if (!state.complete && state.online && (!state.started || state.open)) {
@@ -119,6 +121,13 @@ get('unlock').onsubmit = event => {
         get('pin').value = '';
         await refresh();
         status(view === 'unlock' ? 'PIN not accepted.' : '');
+    });
+};
+get('choose-name').onsubmit = event => {
+    event.preventDefault();
+    run(async () => {
+        await send('name', { name: get('display-name').value.trim() });
+        await refresh();
     });
 };
 get('wifi').onsubmit = event => {

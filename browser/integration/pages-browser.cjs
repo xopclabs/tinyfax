@@ -39,6 +39,10 @@ async function run() {
         const bytes = mqtt.generate(presencePacket(payload, expiry), options);
         for (const socket of presenceSubscribers) socket.send(bytes);
     };
+    const publishName = (id, payload) => {
+        const bytes = mqtt.generate({ cmd: 'publish', topic: `${root}/name/${id}`, payload, retain: true }, options);
+        for (const socket of presenceSubscribers) socket.send(bytes);
+    };
     ws.on('connection', socket => {
         socket.on('close', () => presenceSubscribers.delete(socket));
         const send = packet => socket.send(mqtt.generate(packet, options));
@@ -143,6 +147,14 @@ async function run() {
         await self.locator('[aria-label="Online"]').waitFor();
         await self.click();
         assert.equal(await self.getAttribute('aria-pressed'), 'true');
+        publishName('09'.repeat(16), 'Not admitted');
+        publishName(member, 'Carol Example');
+        const renamed = page.locator('#recipient button').filter({ hasText: 'Carol Example (you)' });
+        await renamed.waitFor({ timeout: 2000 });
+        assert.equal(await renamed.getAttribute('aria-pressed'), 'true');
+        assert.equal(await page.locator('#recipient button').count(), 1);
+        publishName(member, '');
+        await self.waitFor();
         assert.equal(await page.locator('#my-printer, .status-dot, .print-counts').count(), 0);
         await page.getByRole('button', { name: 'Add text' }).click();
         await page.getByRole('button', { name: 'Send', exact: true }).click();

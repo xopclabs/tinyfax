@@ -2,6 +2,7 @@
 #include "member_config.h"
 #include "member_enrollment.h"
 #include "hotspot_dns.h"
+#include "settings_reset.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +27,55 @@ static unsigned bad_pins;
 static atomic_bool stopped;
 static portMUX_TYPE timing_lock = portMUX_INITIALIZER_UNLOCKED;
 static struct pin_record { uint8_t salt[16], hash[32]; } pin;
-static atomic_bool pin_set;
+static atomic_bool pin_set, name_set;
+static bool wifi_succeeded;
+
+static bool valid_name(const char *name)
+{
+    if (!name || !*name || *name == ' ' || strlen(name) >= TF_DISPLAY_NAME_SIZE) return false;
+    const unsigned char *p = (const unsigned char *)name;
+    unsigned count = 0;
+    while (*p) {
+        unsigned code = *p++, following = 0, minimum = 0;
+        if (code >= 0xc2 && code <= 0xdf) { code &= 0x1f; following = 1; minimum = 0x80; }
+        else if (code >= 0xe0 && code <= 0xef) { code &= 0x0f; following = 2; minimum = 0x800; }
+        else if (code >= 0xf0 && code <= 0xf4) { code &= 7; following = 3; minimum = 0x10000; }
+        else if (code >= 0x80) return false;
+        while (following--) {
+            if ((*p & 0xc0) != 0x80) return false;
+            code = (code << 6) | (*p++ & 0x3f);
+        }
+        if (++count > 48 || code < minimum || code < 0x20 || (code >= 0x7f && code <= 0x9f) ||
+            (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) return false;
+    }
+    return p[-1] != ' ';
+}
+
+static bool read_name(char name[TF_DISPLAY_NAME_SIZE])
+{
+    nvs_handle_t store;
+    if (nvs_open("tinyfax", NVS_READONLY, &store) != ESP_OK) return false;
+    size_t size = TF_DISPLAY_NAME_SIZE;
+    bool ok = nvs_get_str(store, "display-name", name, &size) == ESP_OK && valid_name(name);
+    nvs_close(store);
+    return ok;
+}
+
+bool tf_settings_display_name(char name[TF_DISPLAY_NAME_SIZE])
+{
+    return name_set && read_name(name);
+}
+
+static bool save_name(const char *name)
+{
+    if (!valid_name(name)) return false;
+    nvs_handle_t store;
+    if (nvs_open("tinyfax", NVS_READWRITE, &store) != ESP_OK) return false;
+    bool ok = nvs_set_str(store, "display-name", name) == ESP_OK && nvs_commit(store) == ESP_OK;
+    nvs_close(store);
+    if (ok) name_set = true;
+    return ok;
+}
 
 static bool local_address(httpd_req_t *request, struct sockaddr_in *address)
 {
@@ -147,7 +196,7 @@ static char *setup_state(bool locked)
     cJSON *json = cJSON_CreateObject();
     char *result = NULL;
     if (json && cJSON_AddBoolToObject(json, "locked", locked) && cJSON_AddBoolToObject(json, "wifi", wifi_connected()) &&
-        cJSON_AddBoolToObject(json, "saved", saved) && cJSON_AddBoolToObject(json, "pin", pin_set) &&
+        cJSON_AddBoolToObject(json, "named", name_set) && cJSON_AddBoolToObject(json, "saved", saved) && cJSON_AddBoolToObject(json, "pin", pin_set) &&
         cJSON_AddBoolToObject(json, "online", state.online) && cJSON_AddBoolToObject(json, "complete", state.complete) &&
         cJSON_AddBoolToObject(json, "started", state.started) && cJSON_AddBoolToObject(json, "open", state.open) &&
         cJSON_AddStringToObject(json, "url", tf_member.sender_url)) result = cJSON_PrintUnformatted(json);
@@ -204,15 +253,31 @@ static esp_err_t post_settings(httpd_req_t *request)
         if (response) status = "200 OK";
         goto done;
     }
+    if (tf_reset_active()) {
+        status = "503 Service Unavailable";
+        fallback = "{\"error\":\"Printer settings are being reset.\"}";
+        goto done;
+    }
     if (!authorized(request, presented_pin)) {
         status = "403 Forbidden";
         fallback = "{\"error\":\"Settings PIN required. Wait before retrying after repeated failures.\"}";
         goto done;
     }
-    if (!strcmp(action, "pin") && (pin_set || wifi_connected()) && save_pin(FIELD("next"))) {
+    if (!strcmp(action, "name") && on_hotspot(request) && !name_set && !pin_set && !tf_enrollment_state().complete) {
+        if (!save_name(FIELD("name"))) {
+            fallback = "{\"error\":\"Enter a display name of up to 48 characters.\"}";
+            goto done;
+        }
+        status = "200 OK";
+        fallback = "{\"message\":\"Name saved.\"}";
+    } else if (!strcmp(action, "pin") && (pin_set || (name_set && wifi_connected())) && save_pin(FIELD("next"))) {
         status = "200 OK";
         fallback = "{\"message\":\"PIN saved.\"}";
     } else if (!strcmp(action, "wifi")) {
+        if (!name_set && !pin_set && !tf_enrollment_state().complete) {
+            fallback = "{\"error\":\"Enter your display name first.\"}";
+            goto done;
+        }
         if (!save_wifi(FIELD("ssid"), FIELD("password"))) {
             fallback = "{\"error\":\"Enter valid Wi-Fi settings.\"}";
             goto done;
@@ -257,9 +322,13 @@ bool tf_settings_start(void)
     if (nvs_open("tinyfax", NVS_READONLY, &store) != ESP_OK) return false;
     size_t length = sizeof(pin);
     esp_err_t result = nvs_get_blob(store, "settings-pin", &pin, &length);
+    uint8_t joined = 0;
+    if (nvs_get_u8(store, "wifi-joined", &joined) == ESP_OK && joined == 1) wifi_succeeded = true;
     nvs_close(store);
     if (result != ESP_ERR_NVS_NOT_FOUND && (result != ESP_OK || length != sizeof(pin))) return false;
     pin_set = result == ESP_OK;
+    char name[TF_DISPLAY_NAME_SIZE];
+    name_set = read_name(name);
     ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     if (!ap) return false;
     esp_netif_dns_info_t dns = {.ip.type = ESP_IPADDR_TYPE_V4};
@@ -288,6 +357,21 @@ void tf_settings_joined(void)
 bool tf_settings_setup_available(void)
 {
     return ap && !stopped && !tf_enrollment_state().complete;
+}
+
+bool tf_settings_needs_setup_sheet(void)
+{
+    return ap && !wifi_succeeded && !pin_set && !tf_enrollment_state().complete;
+}
+
+void tf_settings_wifi_succeeded(void)
+{
+    if (wifi_succeeded) return;
+    wifi_succeeded = true;
+    nvs_handle_t store;
+    if (nvs_open("tinyfax", NVS_READWRITE, &store) != ESP_OK) return;
+    if (nvs_set_u8(store, "wifi-joined", 1) == ESP_OK) nvs_commit(store);
+    nvs_close(store);
 }
 
 void tf_settings_tick(void)

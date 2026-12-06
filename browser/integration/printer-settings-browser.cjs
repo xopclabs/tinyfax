@@ -22,11 +22,15 @@ async function run() {
             await page.route(`${url}workspace.css`, route => route.fulfill({ contentType: 'text/css', body: read('browser/workspace.css') }));
             await page.route(`${url}local_settings.js`, route => route.fulfill({ contentType: 'text/javascript', body: read('firmware/main/local_settings.js') }));
         }
-        const state = { locked: false, wifi: false, pin: false, online: false, complete: false, started: false, open: false, url: 'https://example.test/tinyfax/' };
+        const state = { locked: false, named: false, wifi: false, pin: false, online: false, complete: false, started: false, open: false, url: 'https://example.test/tinyfax/' };
         const actions = [];
         await page.route('**/settings', async route => {
-            const { action } = route.request().postDataJSON();
+            const { action, name } = route.request().postDataJSON();
             actions.push(action);
+            if (action === 'name') {
+                assert.equal(name, 'Alice Example');
+                state.named = true;
+            }
             if (action === 'wifi') Object.assign(state, { wifi: true, saved: true, online: true });
             if (action === 'pin') state.pin = true;
             let response = state;
@@ -39,6 +43,14 @@ async function run() {
         await page.addInitScript(() => { document.execCommand = () => false; });
         await page.goto(url);
         assert(await page.evaluate(() => [...document.styleSheets].some(style => style.href.endsWith('/workspace.css'))));
+        await page.getByLabel('Display name').waitFor({ timeout: 2000 });
+        assert.equal(await page.locator('#wifi').isVisible(), false);
+        await page.getByLabel('Display name').fill('Alice Example');
+        await page.getByRole('button', { name: 'Continue', exact: true }).click();
+        await page.locator('#ssid').waitFor();
+        await page.reload();
+        await page.locator('#ssid').waitFor();
+        assert.equal(await page.getByLabel('Display name').isVisible(), false);
         await page.locator('#ssid').fill('Test home Wi-Fi');
         await page.getByRole('button', { name: 'Connect', exact: true }).click();
         await page.getByRole('heading', { name: 'Choose a Printer PIN' }).waitFor();
@@ -62,7 +74,7 @@ async function run() {
         const [target] = await Promise.all([page.waitForEvent('popup'), link.click()]);
         await target.getByText('Enrollment destination').waitFor();
         assert.equal(target.url(), href);
-        assert.deepEqual(actions.filter(action => action !== 'state'), ['wifi', 'pin', 'initial']);
+        assert.deepEqual(actions.filter(action => action !== 'state'), ['name', 'wifi', 'pin', 'initial']);
         console.log('PASS printer stylesheet and LAN lock; fixture onboarding order, resume, link and code');
     } finally { await browser.close(); }
 }

@@ -5,6 +5,11 @@
 <label>Printer PIN <input id="pin" type="password" inputmode="numeric" required></label>
 <button class="local-primary">Unlock</button>
 </form>
+<form id="choose-name" method="post" class="settings-card" hidden>
+<h2>What should people call you?</h2>
+<label>Display name <input id="display-name" type="text" autocomplete="name" maxlength="48" required></label>
+<button class="local-primary">Continue</button>
+</form>
 <form id="wifi" method="post" class="settings-card" hidden>
 <h2>Connect to Wi-Fi</h2>
 <label>Network name <input id="ssid" maxlength="32" required></label>

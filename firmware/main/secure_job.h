@@ -28,6 +28,7 @@ struct tf_job {
     uint8_t nonce[12];
     uint16_t height;
     uint16_t header_size;
+    bool setup_sheet;
     const struct job_spool *spool;
 #endif
 #if defined(TINYFAX_USB_PREVIEW) || defined(TINYFAX_P21)

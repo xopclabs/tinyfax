@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const mqtt = require('mqtt');
-const { memberRules } = require('../../tools/member-acl.cjs');
+const { memberRules, resetAdminRules, resetTopics } = require('../../tools/member-acl.cjs');
 
 const { master } = JSON.parse(readFileSync(0, 'utf8'));
 const root = `tinyfax-test/member-acl/${randomUUID()}`;
@@ -58,11 +58,11 @@ async function denyPublish(client, name, retain = false) {
 async function run() {
     const browsers = ['alice', 'bob'].map(member => memberRules(root, member).browser);
     const devices = ['alice', 'carol'].map(member => memberRules(root, member).device);
-    const created = await api('POST', '', [...browsers, ...devices].map((rules, index) => ({
+    const created = await api('POST', '', [...browsers, ...devices, resetAdminRules(root, 'alice')].map((rules, index) => ({
         info: `Tinyfax member ACL check ${index}`, ttl: 300, access: { type: 2, acl: rules },
     })));
     tokens.push(...(created.result ?? []));
-    assert.equal(tokens.length, 4);
+    assert.equal(tokens.length, 5);
     const options = tokens.map(token => ({
         username: token.key, clientId: `tinyfax-acl-${randomUUID()}`, protocolVersion: 5, clean: false,
         properties: { sessionExpiryInterval: 60 }, reconnectPeriod: 0, connectTimeout: 6000,
@@ -70,7 +70,17 @@ async function run() {
     const uri = 'mqtts://mqtt.flespi.io:8883';
     options[2].will = { topic: topic('presence', 'alice'), payload: 'offline', qos: 1, retain: true };
     for (const option of options) clients.push(await mqtt.connectAsync(uri, option));
-    const [aliceBrowser, bobBrowser, aliceDevice, carolDevice] = clients;
+    const [aliceBrowser, bobBrowser, aliceDevice, carolDevice, resetAdmin] = clients;
+    const { request: resetRequest, status: resetStatus } = resetTopics(root, 'alice');
+    await subscribe(aliceDevice, resetRequest, true);
+    await subscribe(resetAdmin, resetStatus, true);
+    await denyPublish(aliceBrowser, resetRequest);
+    await denyPublish(carolDevice, resetStatus);
+    await denyPublish(resetAdmin, resetTopics(root, 'carol').request);
+    const [reset] = await Promise.all([message(aliceDevice, resetRequest), resetAdmin.publishAsync(resetRequest, 'reset-fixture', { qos: 1 })]);
+    assert.equal(reset.payload, 'reset-fixture');
+    const [resetAck] = await Promise.all([message(resetAdmin, resetStatus), aliceDevice.publishAsync(resetStatus, 'reset-ack-fixture', { qos: 1 })]);
+    assert.equal(resetAck.payload, 'reset-ack-fixture');
     await subscribe(aliceDevice, topic('to', 'alice'), true);
     await subscribe(carolDevice, topic('to', 'carol'), true);
     await subscribe(aliceDevice, topic('enroll', 'alice'), true);
@@ -88,6 +98,13 @@ async function run() {
     await denyPublish(bobBrowser, topic('enroll', 'alice'));
     await denyPublish(bobBrowser, approval, true);
     await denyPublish(carolDevice, approval, true);
+    const display = topic('name', 'alice');
+    await subscribe(bobBrowser, topic('name', '+'), true);
+    await denyPublish(bobBrowser, display, true);
+    await denyPublish(carolDevice, display, true);
+    await denyPublish(aliceDevice, `${root}/members`, true);
+    const [named] = await Promise.all([message(bobBrowser, display), aliceDevice.publishAsync(display, 'Alice Example', { qos: 1, retain: true }).then(() => retained.push([2, display]))]);
+    assert.equal(named.payload, 'Alice Example');
     const presence = topic('presence', 'alice');
     await subscribe(bobBrowser, topic('presence', '+'), true);
     await denyPublish(bobBrowser, presence, true);

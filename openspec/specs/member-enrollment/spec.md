@@ -20,12 +20,12 @@ The ESP32 SHALL offer printer Settings on its boot hotspot protected by the shar
 
 #### Scenario: First setup on the hotspot
 
-- **WHEN** an owner joins the hotspot of an unconfigured printer
-- **THEN** the owner first connects the printer to Wi-Fi without entering a PIN, then chooses a single Settings PIN, then sees the enrollment link and code
+- **WHEN** an owner opens Settings on the hotspot of an unconfigured printer
+- **THEN** the owner enters their display name, connects the printer to home Wi-Fi, chooses a single Settings PIN, and sees the enrollment link and code in that order
 
 #### Scenario: Resume after leaving the hotspot
 
-- **WHEN** the phone drops the hotspot after the printer joins home Wi-Fi and the owner rejoins and opens Settings
+- **WHEN** the phone drops the hotspot and the owner rejoins and opens Settings
 - **THEN** onboarding resumes at the first unfinished step without asking for already-saved details
 
 #### Scenario: Use the same Tinyfax interface locally
@@ -70,3 +70,26 @@ Authorized Settings SHALL show enrolled browsers and allow the owner to revoke a
 
 - **WHEN** the owner revokes one of two enrolled keys in Settings
 - **THEN** the authoritative record omits that key and preserves the other approval
+
+### Requirement: Print the first-run setup sheet
+
+On each boot before its first successful home Wi-Fi connection, a provisioned P21 build SHALL print one setup sheet when the P21 can accept it. The sheet SHALL contain separately labeled Wi-Fi join and local Settings QR codes plus the SSID, hotspot password, and local Settings URL in readable text. It SHALL NOT include broker or enrollment credentials.
+
+#### Scenario: Home Wi-Fi setup succeeds before browser enrollment
+
+- **WHEN** a printer has connected to home Wi-Fi successfully at least once
+- **THEN** it SHALL NOT print the setup sheet on a later boot, even if Wi-Fi is down or no browser has enrolled
+
+#### Scenario: Incorrect Wi-Fi password
+
+- **WHEN** a provisioned printer reboots after saving Wi-Fi credentials that have never connected successfully
+- **THEN** it prints the setup sheet again when the P21 is ready
+
+### Requirement: Publish the owner display name
+
+The printer SHALL save the owner's display name locally and publish it when management MQTT is available, even before first browser enrollment. Only a member's printer credential SHALL be able to publish that member's display name. Changing that name record SHALL NOT create or modify directory membership or permanent identity.
+
+#### Scenario: Open Settings again after saving the name
+
+- **WHEN** the owner leaves setup after saving their name and later resumes
+- **THEN** the printer remembers the name and continues with the next unfinished step

@@ -24,12 +24,19 @@ The bench member network uses `tinyfax-test/members-v1` as its provisioned root.
 | `enroll/<member>` | That member's browsers | That printer | No |
 | `to/<member>` | Enrolled or provisioned browser credentials | That printer | No |
 | `presence/<member>` | That printer | Enrolled browsers | Yes |
+| `name/<member>` | That printer | Enrolled browsers | Yes |
+| `settings/reset/request/<member>` | Scoped reset administrator | That printer | No |
+| `settings/reset/status/<member>` | That printer | Scoped reset administrator | No |
 | `firmware/request/<member>` | Firmware administrator | That printer | Yes |
 | `firmware/status/<member>` | That printer | Firmware administrator and scoped developer | Yes |
 | `firmware/upload/<member>` | Scoped developer | That printer | No |
 | `firmware/upload-ack/<member>` | That printer | Scoped developer | No |
 
 The ACL permits a browser credential to publish to every inbox. The receiver does not infer the sender from that permission. It verifies the claimed sender against an approved browser signing key. There is no application-level job receipt. Printer presence contains only `online` or `offline`. The printer publishes retained QoS 1 `online` on management connect and renews it every 10 seconds. Each publication has a 30-second MQTT 5 Message Expiry Interval. The browser uses the remaining interval on delivery and shows Unknown after expiry unless it receives another status. The printer's retained QoS 1 `offline` Last Will has no expiry. Presence does not reflect P21 readiness. Grant the presence permission before updating a device, because flespi can reject CONNECT when the credential cannot publish the Last Will. Update printer firmware before deploying the sender that requires expiry. An older printer's `online` message has no expiry and appears as Unknown in that sender.
+
+The name topic carries plain UTF-8. A display name overrides the name in People for an admitted member but cannot create membership or change the member ID. Existing credentials need a per-member device publish rule and a browser read rule to use this feature.
+
+Reset requests are nonretained MQTT 5 messages with a 30-second expiry. The printer subscribes on its management connection at QoS 0 so an ordinary offline reset is not queued. The request JSON contains a 32-character lowercase hex `id` and `issued` in Unix seconds. The printer rejects stale requests. It publishes `{ "id": "…", "state": "resetting" }` after revoking approvals and clearing the retained name. Existing devices need both reset rules before rollout. `resetAdminRules` generates administrator permissions for one member.
 
 [`tools/member-acl.cjs`](../tools/member-acl.cjs) defines the scoped rules; [`tools/create-member-credentials.cjs`](../tools/create-member-credentials.cjs) provisions a device and browser token. Browsers enrolled for the same member share the browser token but have independent signing keys. A successful SUBACK does not prove that a client receives messages: flespi can grant the subscription and filter delivery. Verify isolation by testing message visibility. The [firmware OTA results](../openspec/changes/archive/2026-11-30-request-firmware-updates/results.md) record the live firmware ACL checks.
 
